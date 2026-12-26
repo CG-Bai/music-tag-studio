@@ -1,0 +1,22 @@
+services:
+  music-tag-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: music-tag-studio:latest
+    container_name: music-tag-studio
+    restart: unless-stopped
+    ports:
+      # 冒号左边为宿主机对外访问端口（若被占用可改为任意未占用端口，如 18080、19090），右边 8080 保持不变
+      - "${APP_PORT:-18080}:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - MUSIC_DIR=/music
+      - DATA_DIR=/data
+      - UPLOAD_SUBDIR=_uploads
+      # 无需在编排里写明文账号密码：首次打开网页会引导您注册管理员账号并加密保存到 /data/auth.json
+      - AUTH_ENABLED=${AUTH_ENABLED:-true}
+    volumes:
+      # 左侧改为你服务器/NAS 上真实的音乐目录绝对路径
+      - ${HOST_MUSIC_DIR:-./music}:/music
+      - ${HOST_DATA_DIR:-./data}:/data

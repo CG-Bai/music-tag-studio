@@ -1,0 +1,2065 @@
+(() => {
+  "use strict";
+
+  const { t, getLang, setLang, applyStaticI18n } = window.MTS_I18N;
+
+  const ALL_SOURCES = [
+    { key: "kugou", zh: "酷狗音乐", en: "KuGou", tagZh: "标签/封面/歌词", tagEn: "Tags/Cover/LRC" },
+    { key: "qq", zh: "QQ音乐", en: "QQ Music", tagZh: "标签/封面/歌词", tagEn: "Tags/Cover/LRC" },
+    { key: "netease", zh: "网易云音乐", en: "NetEase", tagZh: "标签/封面/歌词", tagEn: "Tags/Cover/LRC" },
+    { key: "kuwo", zh: "酷我音乐", en: "KuWo", tagZh: "标签/封面/歌词", tagEn: "Tags/Cover/LRC" },
+    { key: "migu", zh: "咪咕音乐", en: "MiGu", tagZh: "标签/封面/歌词", tagEn: "Tags/Cover/LRC" },
+    { key: "itunes", zh: "iTunes", en: "iTunes", tagZh: "高清封面/标签", tagEn: "HD Cover/Tags" },
+    { key: "deezer", zh: "Deezer", en: "Deezer", tagZh: "欧美/高清封面", tagEn: "Global/HD Cover" },
+    { key: "lrclib", zh: "LRCLIB", en: "LRCLIB", tagZh: "同步歌词库", tagEn: "Synced Lyrics" },
+    { key: "musicbrainz", zh: "MusicBrainz", en: "MusicBrainz", tagZh: "开源元数据", tagEn: "Open Metadata" },
+    { key: "spotify", zh: "Spotify", en: "Spotify", tagZh: "需后台配置密钥", tagEn: "Needs API Keys" },
+  ];
+
+  const DEFAULT_SOURCES = ["kugou", "qq", "netease", "kuwo", "migu", "itunes", "deezer", "lrclib"];
+  const CN_SOURCES = ["kugou", "qq", "netease", "kuwo", "migu"];
+
+  const state = {
+    theme: localStorage.getItem("mts_theme") || "dark",
+    viewMode: localStorage.getItem("mts_view_mode") || "list",
+    sortField: localStorage.getItem("mts_sort_field") || "filename",
+    sortDir: localStorage.getItem("mts_sort_dir") === "desc" ? "desc" : "asc",
+    leftScope: "server", // "server" | "temp"
+    tempCount: 0,
+    authEnabled: false,
+    needsSetup: false,
+    authenticated: false,
+    username: "",
+    nickname: "",
+    spotifyConfigured: false,
+    currentDir: "",
+    parentDir: null,
+    folders: [],
+    tracks: [],
+    includeSubdirs: false,
+    selectedPaths: new Set(),
+    activePath: null,
+    pendingCoverUrl: null,
+    pendingCoverBase64: null,
+    clearCoverFlag: false,
+    selectedSources: new Set(loadSavedSources()),
+    lastSearchResults: { combined: [], metadata: [], covers: [], lyrics: [] },
+  };
+
+  function loadSavedSources() {
+    try {
+      const raw = localStorage.getItem("mts_sources");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length) return parsed;
+      }
+    } catch (_) {}
+    return DEFAULT_SOURCES;
+  }
+
+  function saveSources() {
+    localStorage.setItem("mts_sources", JSON.stringify(Array.from(state.selectedSources)));
+  }
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  // ---------------------------------------------------------------------------
+  // URL Path <-> Directory Sync (Supports Browser Back/Forward Mouse Buttons!)
+  // ---------------------------------------------------------------------------
+
+  function getDirFromUrl() {
+    const raw = (window.location.pathname || "/").replace(/^\/+|\/+$/g, "");
+    if (!raw || raw === "admin") return "";
+    return raw
+      .split("/")
+      .map((seg) => {
+        try {
+          return decodeURIComponent(seg);
+        } catch (_) {
+          return seg;
+        }
+      })
+      .join("/");
+  }
+
+  function buildDirUrl(dir) {
+    const cleaned = (dir || "").replace(/^\/+|\/+$/g, "");
+    if (!cleaned) return "/";
+    return (
+      "/" +
+      cleaned
+        .split("/")
+        .map((seg) => encodeURIComponent(seg))
+        .join("/")
+    );
+  }
+
+  window.addEventListener("popstate", () => {
+    if (!state.authenticated && state.authEnabled) return;
+    const targetDir = getDirFromUrl();
+    loadServerDirectory(targetDir, { pushUrl: false });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Utilities & API Wrapper
+  // ---------------------------------------------------------------------------
+
+  function toast(message, type = "ok") {
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    $("#toast-container").appendChild(el);
+    setTimeout(() => el.remove(), 3400);
+  }
+
+  function formatSize(bytes) {
+    if (!bytes) return "0 B";
+    const units = ["B", "KB", "MB", "GB"];
+    let i = 0;
+    let val = bytes;
+    while (val >= 1024 && i < units.length - 1) {
+      val /= 1024;
+      i++;
+    }
+    return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+  }
+
+  function formatDuration(sec) {
+    if (!sec || sec <= 0) return "--:--";
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  async function api(url, options = {}) {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      ...options,
+    });
+    if (resp.status === 401) {
+      showLogin();
+      throw new Error(getLang() === "en" ? "Please sign in" : "未登录或会话已过期");
+    }
+    const contentType = resp.headers.get("content-type") || "";
+    const data = contentType.includes("application/json")
+      ? await resp.json()
+      : await resp.text();
+    if (!resp.ok) {
+      const msg = (data && data.detail) || (typeof data === "string" ? data : "Request failed");
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Theme & Language Switching
+  // ---------------------------------------------------------------------------
+
+  function applyTheme(theme) {
+    state.theme = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    localStorage.setItem("mts_theme", state.theme);
+    $("#btn-toggle-theme").textContent = state.theme === "dark" ? t("lightMode") : t("darkMode");
+  }
+
+  function refreshLanguageUI() {
+    applyStaticI18n();
+    document.title = t("appTitle");
+    $("#btn-toggle-theme").textContent = state.theme === "dark" ? t("lightMode") : t("darkMode");
+    updateSortUI();
+    syncAudioPlayerUI();
+    updateGreeting();
+    renderBreadcrumb();
+    renderLeftPane();
+    renderSourceDropdown();
+    renderSearchResults(state.lastSearchResults);
+  }
+
+  $("#btn-toggle-theme").addEventListener("click", () => {
+    applyTheme(state.theme === "dark" ? "light" : "dark");
+  });
+
+  $("#btn-toggle-lang").addEventListener("click", () => {
+    setLang(getLang() === "zh" ? "en" : "zh");
+    refreshLanguageUI();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Pane Horizontal Resizers & Lyrics Bottom Vertical Resizer
+  // ---------------------------------------------------------------------------
+
+  function initResizers() {
+    const leftPane = $("#pane-left");
+    const rightPane = $("#pane-right");
+
+    const savedLeft = Number(localStorage.getItem("mts_left_w"));
+    const savedRight = Number(localStorage.getItem("mts_right_w"));
+    if (savedLeft >= 240 && savedLeft <= 680) leftPane.style.width = `${savedLeft}px`;
+    if (savedRight >= 260 && savedRight <= 680) rightPane.style.width = `${savedRight}px`;
+
+    function bindHorizontalResizer(handleEl, targetPane, side) {
+      handleEl.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = targetPane.getBoundingClientRect().width;
+        handleEl.classList.add("active");
+        document.body.classList.add("is-resizing");
+
+        function onMove(ev) {
+          const dx = ev.clientX - startX;
+          const nextW = side === "left" ? startW + dx : startW - dx;
+          const clamped = Math.max(240, Math.min(680, Math.round(nextW)));
+          targetPane.style.width = `${clamped}px`;
+        }
+
+        function onUp() {
+          handleEl.classList.remove("active");
+          document.body.classList.remove("is-resizing");
+          localStorage.setItem(
+            side === "left" ? "mts_left_w" : "mts_right_w",
+            String(Math.round(targetPane.getBoundingClientRect().width))
+          );
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        }
+
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    }
+
+    bindHorizontalResizer($("#resizer-left"), leftPane, "left");
+    bindHorizontalResizer($("#resizer-right"), rightPane, "right");
+
+    const lyricsArea = $("#field-lyrics");
+    const lyricsHandle = $("#lyrics-resize-handle");
+    const savedLrcH = Number(localStorage.getItem("mts_lyrics_h"));
+    if (savedLrcH >= 110 && savedLrcH <= 680) lyricsArea.style.height = `${savedLrcH}px`;
+
+    lyricsHandle.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const startY = e.clientY;
+      const startH = lyricsArea.getBoundingClientRect().height;
+      lyricsHandle.classList.add("active");
+      document.body.classList.add("is-resizing");
+
+      function onMove(ev) {
+        const nextH = Math.max(110, Math.min(680, Math.round(startH + (ev.clientY - startY))));
+        lyricsArea.style.height = `${nextH}px`;
+      }
+
+      function onUp() {
+        lyricsHandle.classList.remove("active");
+        document.body.classList.remove("is-resizing");
+        localStorage.setItem("mts_lyrics_h", String(Math.round(lyricsArea.getBoundingClientRect().height)));
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      }
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Authentication & First-Time Setup
+  // ---------------------------------------------------------------------------
+
+  function updateGreeting() {
+    const label = state.nickname || state.username;
+    $("#user-greeting").textContent = label ? `${t("currentUserPrefix")}${label}` : "Docker / 1Panel";
+  }
+
+  function showLogin() {
+    const isSetup = state.needsSetup;
+    $("#auth-title").textContent = isSetup ? t("setupTitle") : "MusicTag Studio";
+    $("#auth-subtitle").textContent = isSetup ? t("setupSubtitle") : t("loginSubtitle");
+    $("#btn-auth-submit").textContent = isSetup ? t("setupSubmit") : t("loginSubmit");
+    $("#login-confirm-wrap").classList.toggle("hidden", !isSetup);
+    $("#login-password-confirm").required = isSetup;
+    $("#setup-hint").classList.toggle("hidden", !isSetup);
+    $("#login-error").classList.add("hidden");
+    $("#login-password").value = "";
+    $("#login-password-confirm").value = "";
+    $("#login-overlay").classList.remove("hidden");
+    setTimeout(() => $("#login-username").focus(), 50);
+  }
+
+  function hideLogin() {
+    $("#login-overlay").classList.add("hidden");
+  }
+
+  async function checkAuth() {
+    const info = await fetch("/api/auth/status", { credentials: "same-origin" }).then((r) => r.json());
+    state.authEnabled = Boolean(info.auth_enabled);
+    state.needsSetup = Boolean(info.needs_setup);
+    state.authenticated = Boolean(info.authenticated);
+    state.username = info.username || "";
+    state.nickname = info.nickname || "";
+    state.spotifyConfigured = Boolean(info.spotify_configured);
+    updateGreeting();
+    renderSourceDropdown();
+    $("#btn-logout").classList.toggle("hidden", !state.authEnabled);
+    if (state.authEnabled && (state.needsSetup || !state.authenticated)) {
+      showLogin();
+    } else {
+      hideLogin();
+      const initialDir = getDirFromUrl();
+      await Promise.all([
+        loadServerDirectory(initialDir, { pushUrl: false }),
+        refreshTempCount(),
+      ]);
+    }
+  }
+
+  $("#login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("#login-error");
+    errEl.classList.add("hidden");
+    const username = $("#login-username").value.trim();
+    const password = $("#login-password").value;
+
+    if (state.needsSetup) {
+      const confirmPwd = $("#login-password-confirm").value;
+      if (password.length < 6) {
+        errEl.textContent = t("passwordPlaceholder");
+        errEl.classList.remove("hidden");
+        return;
+      }
+      if (password !== confirmPwd) {
+        errEl.textContent = getLang() === "en" ? "Passwords do not match" : "两次输入的密码不一致";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      try {
+        const res = await api("/api/auth/setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        state.needsSetup = false;
+        state.authenticated = true;
+        state.username = res.username || username;
+        updateGreeting();
+        hideLogin();
+        toast(getLang() === "en" ? "Admin account created" : "管理员账号注册成功");
+        await loadServerDirectory(getDirFromUrl(), { pushUrl: false });
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    try {
+      const res = await api("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      state.authenticated = true;
+      state.username = res.username || username;
+      await checkAuth();
+      toast(getLang() === "en" ? "Signed in" : "登录成功");
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    }
+  });
+
+  $("#btn-logout").addEventListener("click", async () => {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    state.authenticated = false;
+    showLogin();
+  });
+
+  $("#brand-home-link").addEventListener("click", (e) => {
+    e.preventDefault();
+    loadServerDirectory("", { pushUrl: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Left Pane: Server Directory / Temp Local Staging + 3 View Modes
+  // ---------------------------------------------------------------------------
+
+  const FOLDER_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+
+  function updateScopeUI() {
+    const isTemp = state.leftScope === "temp";
+    $("#btn-scope-server").classList.toggle("active", !isTemp);
+    $("#btn-scope-temp").classList.toggle("active", isTemp);
+    $("#server-nav-wrap").classList.toggle("hidden", isTemp);
+    $("#temp-nav-wrap").classList.toggle("hidden", !isTemp);
+    $("#lbl-include-sub").classList.toggle("hidden", isTemp);
+    $("#temp-count-badge").textContent = String(state.tempCount);
+  }
+
+  async function refreshTempCount() {
+    try {
+      const data = await api("/api/temp/list");
+      state.tempCount = data.total || 0;
+      $("#temp-count-badge").textContent = String(state.tempCount);
+      return data.tracks || [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function loadTempTracks() {
+    state.leftScope = "temp";
+    updateScopeUI();
+    const contentEl = $("#dir-content");
+    contentEl.innerHTML = `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("loadingDir"))}</p></div>`;
+    try {
+      const tracks = await refreshTempCount();
+      state.folders = [];
+      state.tracks = tracks;
+      const validPaths = new Set(tracks.map((x) => x.path));
+      for (const p of Array.from(state.selectedPaths)) {
+        if (!validPaths.has(p)) state.selectedPaths.delete(p);
+      }
+      renderLeftPane();
+    } catch (err) {
+      contentEl.innerHTML = `<div class="empty-state small-empty"><p class="error-text">${escapeHtml(err.message)}</p></div>`;
+    }
+  }
+
+  $("#btn-scope-server").addEventListener("click", () => {
+    state.leftScope = "server";
+    updateScopeUI();
+    loadServerDirectory(state.currentDir, { pushUrl: false });
+  });
+
+  $("#btn-scope-temp").addEventListener("click", () => {
+    loadTempTracks();
+  });
+
+  $("#btn-temp-clear").addEventListener("click", async () => {
+    try {
+      await api("/api/temp/clear", { method: "DELETE" });
+      state.tempCount = 0;
+      if (state.activePath && state.activePath.startsWith("__temp__/")) {
+        state.activePath = null;
+        renderEditor(null);
+      }
+      toast(t("clearTemp"));
+      await loadTempTracks();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  function applyViewMode(mode) {
+    state.viewMode = ["list", "grid", "filename"].includes(mode) ? mode : "list";
+    localStorage.setItem("mts_view_mode", state.viewMode);
+    $$(".view-btn").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-view") === state.viewMode);
+    });
+    renderLeftPane();
+  }
+
+  $$(".view-btn").forEach((b) => {
+    b.addEventListener("click", () => applyViewMode(b.getAttribute("data-view")));
+  });
+
+  async function loadServerDirectory(path = "", { pushUrl = true } = {}) {
+    state.leftScope = "server";
+    updateScopeUI();
+    const contentEl = $("#dir-content");
+    contentEl.innerHTML = `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("loadingDir"))}</p></div>`;
+    try {
+      const data = await api(`/api/fs/list?path=${encodeURIComponent(path)}&with_meta=true`);
+      state.currentDir = data.path || "";
+      state.parentDir = data.parent;
+      state.folders = data.folders || [];
+
+      if (pushUrl) {
+        const targetUrl = buildDirUrl(state.currentDir);
+        if (window.location.pathname !== targetUrl) {
+          window.history.pushState({ dir: state.currentDir }, "", targetUrl);
+        }
+      }
+
+      if (state.includeSubdirs) {
+        const scan = await api(
+          `/api/fs/scan-folder?path=${encodeURIComponent(state.currentDir)}&recursive=true`
+        );
+        state.tracks = scan.tracks || [];
+      } else {
+        state.tracks = data.files || [];
+      }
+
+      const validPaths = new Set(state.tracks.map((tItem) => tItem.path));
+      for (const p of Array.from(state.selectedPaths)) {
+        if (!validPaths.has(p)) state.selectedPaths.delete(p);
+      }
+
+      renderBreadcrumb();
+      renderLeftPane();
+    } catch (err) {
+      // If deep URL folder no longer exists, fall back cleanly to root
+      if (path && !pushUrl) {
+        window.history.replaceState({ dir: "" }, "", "/");
+        await loadServerDirectory("", { pushUrl: false });
+        return;
+      }
+      contentEl.innerHTML = `<div class="empty-state small-empty"><p class="error-text">${escapeHtml(err.message)}</p></div>`;
+    }
+  }
+
+  function renderBreadcrumb() {
+    $("#btn-dir-up").disabled = state.parentDir === null;
+    const bc = $("#dir-breadcrumb");
+    const parts = state.currentDir ? state.currentDir.split("/").filter(Boolean) : [];
+    let html = `<button type="button" class="crumb-btn" data-crumb="">${escapeHtml(t("rootDir"))}</button>`;
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      html += `<span class="crumb-sep">/</span><button type="button" class="crumb-btn" data-crumb="${escapeHtml(acc)}">${escapeHtml(part)}</button>`;
+    }
+    bc.innerHTML = html;
+  }
+
+  $("#dir-breadcrumb").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-crumb]");
+    if (btn) loadServerDirectory(btn.getAttribute("data-crumb"), { pushUrl: true });
+  });
+
+  $("#btn-dir-up").addEventListener("click", () => {
+    if (state.parentDir !== null) loadServerDirectory(state.parentDir, { pushUrl: true });
+  });
+  $("#btn-dir-root").addEventListener("click", () => loadServerDirectory("", { pushUrl: true }));
+  $("#btn-dir-refresh").addEventListener("click", () => loadServerDirectory(state.currentDir, { pushUrl: false }));
+
+  $("#chk-include-sub").addEventListener("change", (e) => {
+    state.includeSubdirs = e.target.checked;
+    loadServerDirectory(state.currentDir, { pushUrl: false });
+  });
+
+  const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+  function updateSortUI() {
+    $("#sort-field").value = state.sortField;
+    $("#btn-sort-dir").textContent = state.sortDir === "desc" ? t("sortDesc") : t("sortAsc");
+  }
+
+  $("#sort-field").addEventListener("change", (e) => {
+    state.sortField = e.target.value;
+    localStorage.setItem("mts_sort_field", state.sortField);
+    renderLeftPane();
+  });
+
+  $("#btn-sort-dir").addEventListener("click", () => {
+    state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+    localStorage.setItem("mts_sort_dir", state.sortDir);
+    updateSortUI();
+    renderLeftPane();
+  });
+
+  function sortTrackList(list) {
+    const field = state.sortField || "filename";
+    const factor = state.sortDir === "desc" ? -1 : 1;
+    const numericFields = new Set(["duration", "mtime", "size"]);
+
+    return list.slice().sort((a, b) => {
+      if (numericFields.has(field)) {
+        const na = Number(a[field] || 0);
+        const nb = Number(b[field] || 0);
+        if (na !== nb) return (na - nb) * factor;
+      } else {
+        const va =
+          field === "filename"
+            ? String(a.filename || a.name || "")
+            : field === "title"
+            ? String(a.title || a.filename || a.name || "")
+            : String(a[field] || "");
+        const vb =
+          field === "filename"
+            ? String(b.filename || b.name || "")
+            : field === "title"
+            ? String(b.title || b.filename || b.name || "")
+            : String(b[field] || "");
+        const cmp = collator.compare(va, vb);
+        if (cmp !== 0) return cmp * factor;
+      }
+      return collator.compare(String(a.filename || a.name || ""), String(b.filename || b.name || "")) * factor;
+    });
+  }
+
+  function getVisibleTracks() {
+    const filter = ($("#queue-filter").value || "").trim().toLowerCase();
+    const filtered = !filter
+      ? state.tracks
+      : state.tracks.filter((item) => {
+          const hay = `${item.filename || item.name} ${item.title} ${item.artist} ${item.album} ${item.path}`.toLowerCase();
+          return hay.includes(filter);
+        });
+    return sortTrackList(filtered);
+  }
+
+  function getVisibleFolders() {
+    const filter = ($("#queue-filter").value || "").trim().toLowerCase();
+    if (!filter) return state.folders;
+    return state.folders.filter((f) => f.name.toLowerCase().includes(filter));
+  }
+
+  function updateSelectionSummary() {
+    const total = state.tracks.length;
+    const sel = state.selectedPaths.size;
+    $("#dir-summary").textContent = t("songsCount", { n: total });
+    $("#selected-summary").textContent = t("selectedCount", { n: sel });
+    $("#btn-batch-scrape").disabled = total === 0;
+  }
+
+  function renderLeftPane() {
+    const contentEl = $("#dir-content");
+    const folders = getVisibleFolders();
+    const tracks = getVisibleTracks();
+    updateSelectionSummary();
+
+    if (!folders.length && !tracks.length) {
+      const emptyTitle = state.leftScope === "temp" ? t("tempEmptyTitle") : t("emptyDirTitle");
+      const emptyDesc = state.leftScope === "temp" ? t("tempEmptyDesc") : t("emptyDirDesc");
+      contentEl.innerHTML = `<div class="empty-state small-empty">
+        <p>${escapeHtml(emptyTitle)}</p>
+        <p class="muted small">${escapeHtml(emptyDesc)}</p>
+      </div>`;
+      return;
+    }
+
+    let html = "";
+    if (folders.length) {
+      html += `<div class="dir-section-label">${escapeHtml(t("foldersLabel", { n: folders.length }))}</div>`;
+      html += folders
+        .map(
+          (f) => `
+          <div class="folder-row" data-open-dir="${escapeHtml(f.path)}">
+            <span class="folder-icon-box">${FOLDER_SVG}</span>
+            <span class="folder-name">${escapeHtml(f.name)}</span>
+            <span class="count-chip">${f.item_count ?? 0}</span>
+          </div>
+        `
+        )
+        .join("");
+    }
+
+    if (tracks.length) {
+      html += `<div class="dir-section-label">${escapeHtml(t("filesLabel", { n: tracks.length }))}</div>`;
+      const modeClass =
+        state.viewMode === "grid"
+          ? "grid-mode"
+          : state.viewMode === "filename"
+          ? "filename-mode"
+          : "list-mode";
+      html += `<div class="tracks-container ${modeClass}">`;
+      html += tracks
+        .map((item, idx) => {
+          const isActive = item.path === state.activePath;
+          const isSelected = state.selectedPaths.has(item.path);
+          const rawFilename = item.filename || item.name || item.path;
+
+          if (state.viewMode === "filename") {
+            return `
+              <div class="track-item ${isActive ? "active" : ""} ${isSelected ? "selected" : ""}" data-path="${escapeHtml(item.path)}" data-idx="${idx}" title="${escapeHtml(rawFilename)}">
+                <div class="track-select-zone" data-select-path="${escapeHtml(item.path)}" data-select-idx="${idx}" title="${escapeHtml(t("selectZoneTip"))}">
+                  <input type="checkbox" ${isSelected ? "checked" : ""} tabindex="-1" />
+                </div>
+                <div class="track-row-main" data-open-track="${escapeHtml(item.path)}">
+                  <span class="track-filename-only">${escapeHtml(rawFilename)}</span>
+                </div>
+                ${state.leftScope === "temp" ? `<button type="button" class="track-temp-del" data-del-temp="${escapeHtml(item.path)}">${escapeHtml(t("removeTempItem"))}</button>` : ""}
+              </div>
+            `;
+          }
+
+          const displayTitle = item.title || rawFilename;
+          const displaySub = [item.artist || t("unknownArtist"), item.album || ""].filter(Boolean).join(" · ");
+          const coverHtml = item.has_cover
+            ? `<img src="/api/tracks/cover?path=${encodeURIComponent(item.path)}&m=${item.mtime || 0}" loading="lazy" alt="" onerror="this.remove()" />`
+            : `<span>${escapeHtml(item.format || t("audioTag"))}</span>`;
+
+          return `
+            <div class="track-item ${isActive ? "active" : ""} ${isSelected ? "selected" : ""}" data-path="${escapeHtml(item.path)}" data-idx="${idx}">
+              <div class="track-select-zone" data-select-path="${escapeHtml(item.path)}" data-select-idx="${idx}" title="${escapeHtml(t("selectZoneTip"))}">
+                <input type="checkbox" ${isSelected ? "checked" : ""} tabindex="-1" />
+              </div>
+              <div class="track-row-main" data-open-track="${escapeHtml(item.path)}">
+                <div class="track-thumb-wrap">${coverHtml}</div>
+                <div class="track-item-body">
+                  <div class="track-item-title">${escapeHtml(displayTitle)}</div>
+                  <div class="track-item-sub">${escapeHtml(displaySub)}</div>
+                  <div class="track-item-badges">
+                    <span class="mini-tag">${escapeHtml(item.format || "")}</span>
+                    <span class="mini-tag ${item.has_cover ? "ok" : "warn"}">${escapeHtml(item.has_cover ? t("hasCover") : t("noCoverBadge"))}</span>
+                    <span class="mini-tag ${item.lyrics ? "ok" : "warn"}">${escapeHtml(item.lyrics ? t("hasLyrics") : t("noLyricsBadge"))}</span>
+                  </div>
+                </div>
+              </div>
+              ${state.leftScope === "temp" && state.viewMode !== "grid" ? `<button type="button" class="track-temp-del" data-del-temp="${escapeHtml(item.path)}">${escapeHtml(t("removeTempItem"))}</button>` : ""}
+            </div>
+          `;
+        })
+        .join("");
+      html += `</div>`;
+    }
+
+    contentEl.innerHTML = html;
+  }
+
+  function syncTrackCheckboxDOM() {
+    $$(".track-item").forEach((el) => {
+      const p = el.getAttribute("data-path");
+      const checked = state.selectedPaths.has(p);
+      el.classList.toggle("selected", checked);
+      const chk = el.querySelector('input[type="checkbox"]');
+      if (chk) chk.checked = checked;
+    });
+    updateSelectionSummary();
+  }
+
+  let trackDrag = {
+    active: false,
+    moved: false,
+    targetChecked: true,
+    startIdx: -1,
+    snapshot: new Set(),
+  };
+
+  function applyTrackDragRange(endIdx) {
+    const visible = getVisibleTracks();
+    const lo = Math.min(trackDrag.startIdx, endIdx);
+    const hi = Math.max(trackDrag.startIdx, endIdx);
+    state.selectedPaths = new Set(trackDrag.snapshot);
+    for (let i = lo; i <= hi; i++) {
+      if (visible[i]) {
+        if (trackDrag.targetChecked) state.selectedPaths.add(visible[i].path);
+        else state.selectedPaths.delete(visible[i].path);
+      }
+    }
+    syncTrackCheckboxDOM();
+  }
+
+  $("#dir-content").addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const zone = e.target.closest(".track-select-zone");
+    const item = e.target.closest(".track-item");
+    if (!item) return;
+
+    const idx = Number(item.getAttribute("data-idx"));
+    const p = item.getAttribute("data-path");
+    const currentlyChecked = state.selectedPaths.has(p);
+
+    if (zone) {
+      e.preventDefault();
+      trackDrag = {
+        active: true,
+        moved: false,
+        targetChecked: !currentlyChecked,
+        startIdx: idx,
+        snapshot: new Set(state.selectedPaths),
+      };
+      document.body.classList.add("is-drag-selecting");
+      applyTrackDragRange(idx);
+    } else {
+      trackDrag = {
+        active: true,
+        moved: false,
+        targetChecked: !currentlyChecked,
+        startIdx: idx,
+        snapshot: new Set(state.selectedPaths),
+        fromRowBody: true,
+      };
+    }
+  });
+
+  $("#dir-content").addEventListener("mousemove", (e) => {
+    if (!trackDrag.active) return;
+    const item = e.target.closest(".track-item");
+    if (!item) return;
+    const idx = Number(item.getAttribute("data-idx"));
+    if (idx !== trackDrag.startIdx) {
+      trackDrag.moved = true;
+      document.body.classList.add("is-drag-selecting");
+      applyTrackDragRange(idx);
+    } else if (!trackDrag.fromRowBody) {
+      applyTrackDragRange(idx);
+    }
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (trackDrag.active) {
+      const wasMoved = trackDrag.moved;
+      trackDrag.active = false;
+      document.body.classList.remove("is-drag-selecting");
+      if (wasMoved) {
+        trackDrag.suppressNextClick = true;
+        setTimeout(() => {
+          trackDrag.suppressNextClick = false;
+        }, 60);
+      }
+    }
+  });
+
+  $("#dir-content").addEventListener("click", async (e) => {
+    if (trackDrag.suppressNextClick) return;
+    const delBtn = e.target.closest("[data-del-temp]");
+    if (delBtn) {
+      e.stopPropagation();
+      const p = delBtn.getAttribute("data-del-temp");
+      try {
+        await api(`/api/temp/item?path=${encodeURIComponent(p)}`, { method: "DELETE" });
+        if (state.activePath === p) {
+          state.activePath = null;
+          renderEditor(null);
+        }
+        await loadTempTracks();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+      return;
+    }
+    const dirRow = e.target.closest("[data-open-dir]");
+    if (dirRow) {
+      loadServerDirectory(dirRow.getAttribute("data-open-dir"), { pushUrl: true });
+      return;
+    }
+    if (e.target.closest(".track-select-zone")) return;
+    const openRow = e.target.closest("[data-open-track]");
+    if (openRow) {
+      selectTrack(openRow.getAttribute("data-open-track"));
+    }
+  });
+
+  $("#queue-filter").addEventListener("input", renderLeftPane);
+
+  $("#btn-select-all").addEventListener("click", () => {
+    getVisibleTracks().forEach((item) => state.selectedPaths.add(item.path));
+    syncTrackCheckboxDOM();
+  });
+
+  $("#btn-clear-select").addEventListener("click", () => {
+    state.selectedPaths.clear();
+    syncTrackCheckboxDOM();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Middle Pane: Tag Editor, Local Lyrics Import, Save & Direct Export-Download
+  // ---------------------------------------------------------------------------
+
+  function getActiveTrack() {
+    return state.tracks.find((item) => item.path === state.activePath) || null;
+  }
+
+  function updateTrackInList(updated) {
+    const idx = state.tracks.findIndex((item) => item.path === updated.path);
+    if (idx >= 0) state.tracks[idx] = updated;
+    renderLeftPane();
+  }
+
+  function selectTrack(path) {
+    state.activePath = path;
+    state.pendingCoverUrl = null;
+    state.pendingCoverBase64 = null;
+    state.clearCoverFlag = false;
+    const track = getActiveTrack();
+    $$(".track-item").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-path") === path);
+    });
+    renderEditor(track);
+
+    if (track) {
+      const hint = track.filename_hint || {};
+      $("#search-title").value = track.title || hint.title || "";
+      $("#search-artist").value = track.artist || hint.artist || "";
+      if ($("#chk-auto-search").checked) {
+        runOnlineSearch();
+      }
+    }
+  }
+
+  function renderEditor(track) {
+    if (!track) {
+      $("#editor-empty").classList.remove("hidden");
+      $("#editor-content").classList.add("hidden");
+      $("#audio-player").pause();
+      $("#audio-player").removeAttribute("src");
+      return;
+    }
+
+    $("#editor-empty").classList.add("hidden");
+    $("#editor-content").classList.remove("hidden");
+
+    $("#track-format-badge").textContent = track.format || "";
+    $("#track-filename").textContent = track.filename || track.name || "";
+    const isTemp = track.path.startsWith("__temp__/");
+    $("#track-relpath").textContent = isTemp ? t("tempRelpathHint") : `/music/${track.path}`;
+    $("#btn-save-track").classList.toggle("hidden", isTemp);
+    $("#btn-export-track").classList.toggle("btn-primary", isTemp);
+    $("#btn-export-track").classList.toggle("btn-secondary", !isTemp);
+
+    const techParts = [
+      formatDuration(track.duration),
+      formatSize(track.size),
+      track.bitrate ? `${Math.round(track.bitrate / 1000)} kbps` : "",
+      track.sample_rate ? `${(track.sample_rate / 1000).toFixed(1)} kHz` : "",
+    ].filter(Boolean);
+    $("#track-tech-info").textContent = techParts.join(" · ");
+
+    const encodedPath = encodeURIComponent(track.path);
+    const audioEl = $("#audio-player");
+    audioEl.pause();
+    audioEl.src = `/api/tracks/stream?path=${encodedPath}`;
+    $("#audio-seek").value = "0";
+    $("#audio-time-cur").textContent = "00:00";
+    $("#audio-time-dur").textContent = formatDuration(track.duration);
+    syncAudioPlayerUI();
+    $("#btn-download-track").href = `/api/tracks/download?path=${encodedPath}`;
+
+    updateCoverPreview(
+      track.has_cover ? `/api/tracks/cover?path=${encodedPath}&t=${Date.now()}` : null
+    );
+
+    $("#field-title").value = track.title || "";
+    $("#field-artist").value = track.artist || "";
+    $("#field-album").value = track.album || "";
+    $("#field-album-artist").value = track.album_artist || "";
+    $("#field-track").value = track.track || "";
+    $("#field-year").value = track.year || "";
+    $("#field-genre").value = track.genre || "";
+    $("#field-lyrics").value = track.lyrics || "";
+    $("#save-status").textContent = track.has_lrc_file ? t("lrcExistsHint") : "";
+  }
+
+  function updateCoverPreview(src) {
+    const img = $("#cover-preview");
+    const placeholder = $("#cover-placeholder");
+    if (src) {
+      img.src = src;
+      img.classList.remove("hidden");
+      placeholder.classList.add("hidden");
+    } else {
+      img.removeAttribute("src");
+      img.classList.add("hidden");
+      placeholder.classList.remove("hidden");
+    }
+  }
+
+  function buildCurrentEditPayload(track) {
+    return {
+      path: track.path,
+      title: $("#field-title").value,
+      artist: $("#field-artist").value,
+      album: $("#field-album").value,
+      album_artist: $("#field-album-artist").value,
+      track: $("#field-track").value,
+      year: $("#field-year").value,
+      genre: $("#field-genre").value,
+      lyrics: $("#field-lyrics").value,
+      cover_url: state.pendingCoverUrl,
+      cover_base64: state.pendingCoverBase64,
+      clear_cover: state.clearCoverFlag,
+      export_lrc: $("#chk-export-lrc").checked,
+    };
+  }
+
+  $("#cover-file-input").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      state.pendingCoverBase64 = reader.result;
+      state.pendingCoverUrl = null;
+      state.clearCoverFlag = false;
+      updateCoverPreview(reader.result);
+      $("#save-status").textContent = t("pendingCoverLocal");
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  });
+
+  $("#btn-clear-cover").addEventListener("click", () => {
+    state.pendingCoverUrl = null;
+    state.pendingCoverBase64 = null;
+    state.clearCoverFlag = true;
+    updateCoverPreview(null);
+    $("#save-status").textContent = t("pendingCoverClear");
+  });
+
+  $("#lyrics-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      let text = "";
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+      } catch (_) {
+        text = new TextDecoder("gb18030").decode(buf);
+      }
+      $("#field-lyrics").value = text.replace(/\r\n/g, "\n").trim();
+      $("#save-status").textContent = `${t("toastLoadedLrc")}${file.name}`;
+      toast(`${t("toastLoadedLrc")}${file.name}`);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+    e.target.value = "";
+  });
+
+  $("#btn-parse-filename").addEventListener("click", () => {
+    const track = getActiveTrack();
+    if (!track || !track.filename_hint) return;
+    const { artist, title } = track.filename_hint;
+    if (title) $("#field-title").value = title;
+    if (artist) $("#field-artist").value = artist;
+    $("#search-title").value = title || $("#search-title").value;
+    $("#search-artist").value = artist || $("#search-artist").value;
+    toast(t("parseFilename"));
+  });
+
+  $("#btn-reload-track").addEventListener("click", async () => {
+    if (!state.activePath) return;
+    try {
+      const fresh = await api(`/api/tracks/meta?path=${encodeURIComponent(state.activePath)}`);
+      updateTrackInList(fresh);
+      selectTrack(fresh.path);
+      toast(t("resetChanges"));
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  // Save directly into server original file
+  $("#btn-save-track").addEventListener("click", async () => {
+    const track = getActiveTrack();
+    if (!track) return;
+    const btn = $("#btn-save-track");
+    btn.disabled = true;
+    btn.textContent = t("saving");
+    try {
+      const res = await api("/api/tracks/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildCurrentEditPayload(track)),
+      });
+      state.pendingCoverUrl = null;
+      state.pendingCoverBase64 = null;
+      state.clearCoverFlag = false;
+      updateTrackInList(res.track);
+      renderEditor(res.track);
+      $("#save-status").textContent = t("saveToServer");
+      toast(`${t("toastSaved")}${track.filename || track.name}`);
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t("saveToServer");
+    }
+  });
+
+  // Export modified audio directly to local Windows computer WITHOUT altering server file
+  $("#btn-export-track").addEventListener("click", async () => {
+    const track = getActiveTrack();
+    if (!track) return;
+    const btn = $("#btn-export-track");
+    btn.disabled = true;
+    btn.textContent = t("exporting");
+    try {
+      const resp = await fetch("/api/tracks/export", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildCurrentEditPayload(track)),
+      });
+      if (resp.status === 401) {
+        showLogin();
+        return;
+      }
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.detail || "Export failed");
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = track.filename || track.name || "music.mp3";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast(`${t("toastExported")}${track.filename || track.name}`);
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t("exportDownload");
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Right Pane: Source Dropdown Menu (with Swipe Multi-Select) & Search
+  // ---------------------------------------------------------------------------
+
+  function renderSourceDropdown() {
+    $("#btn-source-menu").textContent = t("sourcesBtn", { n: state.selectedSources.size });
+    const isEn = getLang() === "en";
+    $("#source-list").innerHTML = ALL_SOURCES.map((s, idx) => {
+      const checked = state.selectedSources.has(s.key);
+      const name = isEn ? s.en : s.zh;
+      const tag =
+        s.key === "spotify" && state.spotifyConfigured
+          ? t("spotifyConfigured")
+          : isEn
+          ? s.tagEn
+          : s.tagZh;
+      return `
+        <div class="source-option ${checked ? "checked" : ""}" data-src-key="${s.key}" data-src-idx="${idx}">
+          <input type="checkbox" ${checked ? "checked" : ""} tabindex="-1" />
+          <span class="source-option-name">${escapeHtml(name)}</span>
+          <span class="source-option-tag">${escapeHtml(tag)}</span>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function syncSourceDropdownDOM() {
+    $("#btn-source-menu").textContent = t("sourcesBtn", { n: state.selectedSources.size });
+    $$(".source-option").forEach((el) => {
+      const key = el.getAttribute("data-src-key");
+      const checked = state.selectedSources.has(key);
+      el.classList.toggle("checked", checked);
+      const chk = el.querySelector('input[type="checkbox"]');
+      if (chk) chk.checked = checked;
+    });
+    saveSources();
+  }
+
+  let srcDrag = {
+    active: false,
+    targetChecked: true,
+    startIdx: -1,
+    snapshot: new Set(),
+  };
+
+  function applySourceDragRange(endIdx) {
+    const lo = Math.min(srcDrag.startIdx, endIdx);
+    const hi = Math.max(srcDrag.startIdx, endIdx);
+    state.selectedSources = new Set(srcDrag.snapshot);
+    for (let i = lo; i <= hi; i++) {
+      if (ALL_SOURCES[i]) {
+        if (srcDrag.targetChecked) state.selectedSources.add(ALL_SOURCES[i].key);
+        else state.selectedSources.delete(ALL_SOURCES[i].key);
+      }
+    }
+    syncSourceDropdownDOM();
+  }
+
+  $("#source-list").addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const opt = e.target.closest(".source-option");
+    if (!opt) return;
+    e.preventDefault();
+    const key = opt.getAttribute("data-src-key");
+    const idx = Number(opt.getAttribute("data-src-idx"));
+    srcDrag = {
+      active: true,
+      targetChecked: !state.selectedSources.has(key),
+      startIdx: idx,
+      snapshot: new Set(state.selectedSources),
+    };
+    document.body.classList.add("is-drag-selecting");
+    applySourceDragRange(idx);
+  });
+
+  $("#source-list").addEventListener("mousemove", (e) => {
+    if (!srcDrag.active) return;
+    const opt = e.target.closest(".source-option");
+    if (!opt) return;
+    applySourceDragRange(Number(opt.getAttribute("data-src-idx")));
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (srcDrag.active) {
+      srcDrag.active = false;
+      document.body.classList.remove("is-drag-selecting");
+    }
+  });
+
+  $("#btn-source-menu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    renderSourceDropdown();
+    $("#source-dropdown").classList.toggle("hidden");
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".source-menu-wrap")) {
+      $("#source-dropdown").classList.add("hidden");
+    }
+  });
+
+  $("#btn-src-all").addEventListener("click", () => {
+    state.selectedSources = new Set(ALL_SOURCES.map((s) => s.key));
+    syncSourceDropdownDOM();
+  });
+  $("#btn-src-cn").addEventListener("click", () => {
+    state.selectedSources = new Set(CN_SOURCES);
+    syncSourceDropdownDOM();
+  });
+  $("#btn-src-none").addEventListener("click", () => {
+    state.selectedSources.clear();
+    syncSourceDropdownDOM();
+  });
+
+  function getSelectedSources() {
+    return Array.from(state.selectedSources);
+  }
+
+  async function runOnlineSearch() {
+    const title = $("#search-title").value.trim();
+    const artist = $("#search-artist").value.trim();
+    const sources = getSelectedSources();
+    if (!title && !artist) {
+      toast(getLang() === "en" ? "Enter title or artist first" : "请先输入歌名或歌手", "err");
+      return;
+    }
+    if (!sources.length) {
+      toast(getLang() === "en" ? "Select at least one source" : "请至少选择一个刮削源", "err");
+      return;
+    }
+
+    $("#search-loading").classList.remove("hidden");
+    $("#btn-do-search").disabled = true;
+    try {
+      const data = await api("/api/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, artist, sources }),
+      });
+      state.lastSearchResults = data;
+      renderSearchResults(data);
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      $("#search-loading").classList.add("hidden");
+      $("#btn-do-search").disabled = false;
+    }
+  }
+
+  function renderSearchResults(data) {
+    const combined = (data && data.combined) || [];
+    const meta = (data && data.metadata) || [];
+    const covers = (data && data.covers) || [];
+    const lyrics = (data && data.lyrics) || [];
+
+    $("#cnt-combined").textContent = String(combined.length);
+    $("#cnt-meta").textContent = String(meta.length);
+    $("#cnt-covers").textContent = String(covers.length);
+    $("#cnt-lyrics").textContent = String(lyrics.length);
+
+    // Tab 1: Combined (All-in-One: Metadata + Cover + Lyrics)
+    $("#panel-combined").innerHTML = combined.length
+      ? combined
+          .map((m, idx) => {
+            const thumb = m.cover_thumb
+              ? `<img src="/api/proxy/image?url=${encodeURIComponent(m.cover_thumb)}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noImg"))}'" />`
+              : escapeHtml(t("noImg"));
+            const sub = [m.artist, m.album, m.year, formatDuration(m.duration)]
+              .filter(Boolean)
+              .join(" · ");
+            const hasLrc = Boolean(m.lyrics);
+            const lrcBadge = hasLrc
+              ? `<span class="mini-tag ok">${escapeHtml(m.lyrics_synced ? t("withSyncedLrc") : t("withPlainLrc"))}</span>`
+              : `<span class="mini-tag warn">${escapeHtml(t("withoutLrc"))}</span>`;
+            return `
+              <div class="cand-card">
+                <div class="cand-thumb-wrap">${thumb}</div>
+                <div class="cand-body">
+                  <div class="cand-title">${escapeHtml(m.title)}</div>
+                  <div class="cand-meta">
+                    <span class="mini-tag">${escapeHtml(m.source)}</span>
+                    ${lrcBadge}
+                    <span>${escapeHtml(sub)}</span>
+                  </div>
+                  <div class="cand-actions">
+                    <button class="btn btn-xs btn-primary" data-apply-combined="${idx}">${escapeHtml(t("applyAllFull"))}</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("noMetaFound"))}</p></div>`;
+
+    // Tab 2: Metadata Only (single clean Apply Metadata button)
+    $("#panel-metadata").innerHTML = meta.length
+      ? meta
+          .map((m, idx) => {
+            const thumb = m.cover_thumb
+              ? `<img src="/api/proxy/image?url=${encodeURIComponent(m.cover_thumb)}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noImg"))}'" />`
+              : escapeHtml(t("noImg"));
+            const sub = [m.artist, m.album, m.year, formatDuration(m.duration)]
+              .filter(Boolean)
+              .join(" · ");
+            return `
+              <div class="cand-card">
+                <div class="cand-thumb-wrap">${thumb}</div>
+                <div class="cand-body">
+                  <div class="cand-title">${escapeHtml(m.title)}</div>
+                  <div class="cand-meta">
+                    <span class="mini-tag">${escapeHtml(m.source)}</span>
+                    <span>${escapeHtml(sub)}</span>
+                  </div>
+                  <div class="cand-actions">
+                    <button class="btn btn-xs btn-primary" data-apply-meta="${idx}">${escapeHtml(t("applyMetaOnly"))}</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("noMetaFound"))}</p></div>`;
+
+    // Tab 3: Covers
+    $("#panel-covers").innerHTML = covers.length
+      ? `<div class="cover-grid">${covers
+          .map(
+            (c, idx) => `
+          <div class="cover-tile" data-apply-cover="${idx}">
+            <img src="/api/proxy/image?url=${encodeURIComponent(c.thumb)}" loading="lazy" alt="" onerror="this.closest('.cover-tile').remove()" />
+            <div class="cover-tile-info">
+              <div class="label">${escapeHtml(c.label || "")}</div>
+              <div class="muted">${escapeHtml(c.source)}</div>
+            </div>
+          </div>
+        `
+          )
+          .join("")}</div>`
+      : `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("noCoverFound"))}</p></div>`;
+
+    // Tab 4: Lyrics (Full scrollable + bottom-edge resizable!)
+    $("#panel-lyrics").innerHTML = lyrics.length
+      ? lyrics
+          .map((l, idx) => {
+            return `
+              <div class="cand-card">
+                <div class="cand-body">
+                  <div class="cand-title">${escapeHtml(l.title || "")}</div>
+                  <div class="cand-meta">
+                    <span class="mini-tag">${escapeHtml(l.source)}</span>
+                    <span class="mini-tag ${l.synced ? "ok" : ""}">${escapeHtml(l.synced ? t("syncedLrc") : t("plainLyrics"))}</span>
+                    <span>${escapeHtml([l.artist, l.album].filter(Boolean).join(" · "))}</span>
+                  </div>
+                  <div class="lrc-preview-box">
+                    <pre class="lrc-preview">${escapeHtml(l.lyrics)}</pre>
+                    <div class="lrc-card-resize-handle"><span class="lyrics-grip"></span></div>
+                  </div>
+                  <div class="cand-actions">
+                    <button class="btn btn-xs btn-primary" data-apply-lyrics="${idx}">${escapeHtml(t("applyLyrics"))}</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("noLyricsFound"))}</p></div>`;
+  }
+
+  $("#search-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    $("#source-dropdown").classList.add("hidden");
+    runOnlineSearch();
+  });
+
+  $("#btn-quick-search").addEventListener("click", () => {
+    $("#search-title").value = $("#field-title").value.trim() || $("#search-title").value;
+    $("#search-artist").value = $("#field-artist").value.trim() || $("#search-artist").value;
+    runOnlineSearch();
+  });
+
+  $$(".tab").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", () => {
+      const target = tabBtn.getAttribute("data-tab");
+      $$(".tab").forEach((b) => b.classList.toggle("active", b === tabBtn));
+      $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${target}`));
+    });
+  });
+
+  // Delegated vertical resizer for right-panel lyrics cards
+  $(".tab-panels").addEventListener("mousedown", (e) => {
+    const handle = e.target.closest(".lrc-card-resize-handle");
+    if (!handle) return;
+    e.preventDefault();
+    const box = handle.closest(".lrc-preview-box");
+    const pre = box && box.querySelector(".lrc-preview");
+    if (!pre) return;
+    const startY = e.clientY;
+    const startH = pre.getBoundingClientRect().height;
+    handle.classList.add("active");
+    document.body.classList.add("is-resizing");
+
+    function onMove(ev) {
+      const nextH = Math.max(76, Math.min(520, Math.round(startH + (ev.clientY - startY))));
+      pre.style.height = `${nextH}px`;
+    }
+
+    function onUp() {
+      handle.classList.remove("active");
+      document.body.classList.remove("is-resizing");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    }
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
+  $(".tab-panels").addEventListener("click", (e) => {
+    // All-in-one: Metadata + Cover + Lyrics
+    const combinedBtn = e.target.closest("[data-apply-combined]");
+    if (combinedBtn) {
+      const idx = Number(combinedBtn.getAttribute("data-apply-combined"));
+      const m = (state.lastSearchResults.combined || [])[idx];
+      if (!m) return;
+      if (m.title) $("#field-title").value = m.title;
+      if (m.artist) $("#field-artist").value = m.artist;
+      if (m.album) $("#field-album").value = m.album;
+      if (m.album_artist) $("#field-album-artist").value = m.album_artist;
+      if (m.track) $("#field-track").value = m.track;
+      if (m.year) $("#field-year").value = m.year;
+      if (m.genre) $("#field-genre").value = m.genre;
+      if (m.cover_url) {
+        state.pendingCoverUrl = m.cover_url;
+        state.pendingCoverBase64 = null;
+        state.clearCoverFlag = false;
+        updateCoverPreview(`/api/proxy/image?url=${encodeURIComponent(m.cover_url)}`);
+      }
+      if (m.lyrics) {
+        $("#field-lyrics").value = m.lyrics;
+      }
+      $("#save-status").textContent = t("pendingMetaHint");
+      toast(
+        m.lyrics
+          ? getLang() === "en"
+            ? "Applied metadata, cover & lyrics"
+            : "已一键应用元数据、封面与歌词"
+          : getLang() === "en"
+          ? "Applied metadata & cover (no lyrics found for this match)"
+          : "已应用元数据与封面（该条暂无匹配歌词）"
+      );
+      return;
+    }
+
+    // Metadata Only
+    const metaBtn = e.target.closest("[data-apply-meta]");
+    if (metaBtn) {
+      const idx = Number(metaBtn.getAttribute("data-apply-meta"));
+      const m = (state.lastSearchResults.metadata || [])[idx];
+      if (!m) return;
+      if (m.title) $("#field-title").value = m.title;
+      if (m.artist) $("#field-artist").value = m.artist;
+      if (m.album) $("#field-album").value = m.album;
+      if (m.album_artist) $("#field-album-artist").value = m.album_artist;
+      if (m.track) $("#field-track").value = m.track;
+      if (m.year) $("#field-year").value = m.year;
+      if (m.genre) $("#field-genre").value = m.genre;
+      $("#save-status").textContent = t("pendingMetaHint");
+      toast(t("applyMetaOnly"));
+      return;
+    }
+
+    const coverTile = e.target.closest("[data-apply-cover]");
+    if (coverTile) {
+      const idx = Number(coverTile.getAttribute("data-apply-cover"));
+      const c = (state.lastSearchResults.covers || [])[idx];
+      if (!c) return;
+      state.pendingCoverUrl = c.url;
+      state.pendingCoverBase64 = null;
+      state.clearCoverFlag = false;
+      updateCoverPreview(`/api/proxy/image?url=${encodeURIComponent(c.url)}`);
+      $("#save-status").textContent = t("pendingCoverHint");
+      toast(t("tabCovers"));
+      return;
+    }
+
+    const lrcBtn = e.target.closest("[data-apply-lyrics]");
+    if (lrcBtn) {
+      const idx = Number(lrcBtn.getAttribute("data-apply-lyrics"));
+      const l = (state.lastSearchResults.lyrics || [])[idx];
+      if (!l) return;
+      $("#field-lyrics").value = l.lyrics;
+      $("#save-status").textContent = t("pendingLrcHint");
+      toast(t("applyLyrics"));
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Local File Upload & Full-Window Drag-and-Drop (Ephemeral /tmp Staging!)
+  // ---------------------------------------------------------------------------
+
+  async function uploadFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    const formData = new FormData();
+    for (const file of fileList) {
+      formData.append("files", file);
+    }
+    formData.append("temp_only", "true");
+    toast(
+      getLang() === "en"
+        ? `Importing ${fileList.length} file(s) to Local Temp...`
+        : `正在导入 ${fileList.length} 个文件到本机暂存区...`
+    );
+    try {
+      const data = await api("/api/fs/upload", {
+        method: "POST",
+        body: formData,
+      });
+      if (data.tracks && data.tracks.length) {
+        toast(
+          getLang() === "en"
+            ? `Imported ${data.tracks.length} track(s) (server /music untouched)`
+            : `已导入 ${data.tracks.length} 首歌曲至本机暂存区（未写入服务器音乐目录）`
+        );
+        await loadTempTracks();
+        selectTrack(data.tracks[0].path);
+      }
+      if (data.skipped && data.skipped.length) {
+        toast(
+          getLang() === "en"
+            ? `Skipped ${data.skipped.length} unsupported file(s)`
+            : `跳过 ${data.skipped.length} 个不支持的文件`,
+          "err"
+        );
+      }
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  $("#quick-upload-input").addEventListener("change", (e) => {
+    uploadFiles(e.target.files);
+    e.target.value = "";
+  });
+
+  // Global whole-window drag-and-drop from Windows File Explorer
+  let windowDragDepth = 0;
+  const dropOverlay = $("#global-drop-overlay");
+
+  function hasFilePayload(dt) {
+    if (!dt || !dt.types) return false;
+    return Array.from(dt.types).includes("Files");
+  }
+
+  window.addEventListener("dragenter", (e) => {
+    if (!hasFilePayload(e.dataTransfer)) return;
+    e.preventDefault();
+    windowDragDepth++;
+    dropOverlay.classList.remove("hidden");
+  });
+
+  window.addEventListener("dragover", (e) => {
+    if (!hasFilePayload(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+
+  window.addEventListener("dragleave", (e) => {
+    if (!hasFilePayload(e.dataTransfer)) return;
+    windowDragDepth = Math.max(0, windowDragDepth - 1);
+    if (windowDragDepth === 0) {
+      dropOverlay.classList.add("hidden");
+    }
+  });
+
+  window.addEventListener("drop", (e) => {
+    if (!hasFilePayload(e.dataTransfer)) return;
+    e.preventDefault();
+    windowDragDepth = 0;
+    dropOverlay.classList.add("hidden");
+    if (e.dataTransfer.files && e.dataTransfer.files.length) {
+      uploadFiles(e.dataTransfer.files);
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Batch Scrape Preview -> Review & Remove -> Confirmed Save Modal
+  // ---------------------------------------------------------------------------
+
+  let batchPreviewItems = []; // Array of preview result objects
+
+  function getBatchTargets() {
+    if (state.selectedPaths.size > 0) return Array.from(state.selectedPaths);
+    return state.tracks.map((item) => item.path);
+  }
+
+  function getReadyBatchItems() {
+    return batchPreviewItems.filter((item) => item.ok && item.has_changes && !item._saved);
+  }
+
+  function renderBatchPreviewList() {
+    const listEl = $("#batch-preview-list");
+    const readyCount = getReadyBatchItems().length;
+    const savedCount = batchPreviewItems.filter((item) => item._saved).length;
+    const hasInvalid = batchPreviewItems.some((item) => !item.ok || !item.has_changes);
+
+    $("#btn-batch-prune").classList.toggle("hidden", !hasInvalid);
+    const commitBtn = $("#btn-commit-batch");
+    commitBtn.disabled = readyCount === 0;
+    commitBtn.textContent = t("commitBatchSave", { n: readyCount });
+    $("#batch-summary-text").textContent = batchPreviewItems.length
+      ? t("batchSummary", {
+          total: batchPreviewItems.length,
+          ready: readyCount,
+          saved: savedCount,
+        })
+      : "";
+
+    if (!batchPreviewItems.length) {
+      listEl.innerHTML = `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("batchEmptyPreview"))}</p></div>`;
+      return;
+    }
+
+    const fieldLabels =
+      getLang() === "en"
+        ? [
+            ["title", "Title"],
+            ["artist", "Artist"],
+            ["album", "Album"],
+            ["album_artist", "Alb.Art"],
+            ["year", "Year"],
+            ["genre", "Genre"],
+          ]
+        : [
+            ["title", "歌名"],
+            ["artist", "歌手"],
+            ["album", "专辑"],
+            ["album_artist", "专辑歌手"],
+            ["year", "年份"],
+            ["genre", "流派"],
+          ];
+
+    listEl.innerHTML = batchPreviewItems
+      .map((item, idx) => {
+        const cur = item.current || {};
+        const prop = item.proposed || {};
+        const statusClass = item._saved
+          ? "ok"
+          : !item.ok
+          ? "err"
+          : item.has_changes
+          ? "warn"
+          : "";
+        const statusText = item._saved
+          ? t("batchStatusSaved")
+          : !item.ok
+          ? t("batchStatusFailed")
+          : item.has_changes
+          ? t("batchStatusReady")
+          : t("batchStatusNoChange");
+
+        const origCoverHtml = cur.has_cover
+          ? `<img src="/api/tracks/cover?path=${encodeURIComponent(item.path)}&m=${cur.mtime || 0}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noCover"))}'" />`
+          : escapeHtml(t("noCover"));
+
+        const afterCoverHtml = item.cover_thumb
+          ? `<img src="/api/proxy/image?url=${encodeURIComponent(item.cover_thumb)}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noImg"))}'" />`
+          : origCoverHtml;
+
+        const beforeRows = fieldLabels
+          .map(([key, label]) => {
+            const oldVal = String(cur[key] || "").trim();
+            return `
+              <div class="batch-diff-row" title="${escapeHtml(oldVal || "-")}">
+                <span class="batch-diff-key">${escapeHtml(label)}</span>
+                <span class="batch-diff-val ${oldVal ? "" : "empty-val"}">${escapeHtml(oldVal || "-")}</span>
+              </div>
+            `;
+          })
+          .join("");
+
+        const afterRows = item.ok
+          ? fieldLabels
+              .map(([key, label]) => {
+                const oldVal = String(cur[key] || "").trim();
+                const hasNew = prop[key] !== undefined && String(prop[key]).trim() !== "";
+                const finalVal = hasNew ? String(prop[key]).trim() : oldVal;
+                const changed = Boolean(hasNew && finalVal !== oldVal);
+                return `
+                  <div class="batch-diff-row" title="${escapeHtml(finalVal || "-")}">
+                    <span class="batch-diff-key">${escapeHtml(label)}</span>
+                    <span class="batch-diff-val ${changed ? "changed" : finalVal ? "" : "empty-val"}">${escapeHtml(finalVal || "-")}</span>
+                  </div>
+                `;
+              })
+              .join("")
+          : `<div class="muted small">${escapeHtml(item.message || "")}</div>`;
+
+        const origLyrics = String(cur.lyrics || "").trim();
+        const newLyrics = String(prop.lyrics || "").trim();
+        const afterLyrics = newLyrics || origLyrics;
+        const lyricsChanged = Boolean(newLyrics && newLyrics !== origLyrics);
+
+        return `
+          <div class="batch-item-card ${item._saved ? "saved" : !item.ok ? "failed" : ""}" data-batch-idx="${idx}">
+            <div class="batch-card-topbar">
+              <div class="batch-item-head">
+                <span class="batch-item-filename">${escapeHtml(item.filename || item.path)}</span>
+                ${item.source ? `<span class="mini-tag">${escapeHtml(item.source)}</span>` : ""}
+                <span class="mini-tag ${statusClass}">${escapeHtml(statusText)}</span>
+                ${prop.cover_url ? `<span class="mini-tag ok">${escapeHtml(t("batchCoverUpdated"))}</span>` : ""}
+                ${lyricsChanged ? `<span class="mini-tag ok">${escapeHtml(t("batchLyricsUpdated"))}</span>` : ""}
+              </div>
+              <div>
+                ${
+                  item._saved
+                    ? ""
+                    : `<button type="button" class="btn btn-xs btn-ghost danger-text" data-batch-remove="${idx}">${escapeHtml(t("batchRemoveItem"))}</button>`
+                }
+              </div>
+            </div>
+
+            <div class="batch-compare-grid">
+              <!-- Left: Before (Original) -->
+              <div class="batch-compare-col before">
+                <div class="batch-col-title">
+                  <span>${escapeHtml(t("batchBeforeTitle"))}</span>
+                  <span class="mini-tag ${cur.has_cover ? "ok" : "warn"}">${escapeHtml(cur.has_cover ? t("hasCover") : t("noCoverBadge"))}</span>
+                </div>
+                <div class="batch-col-top">
+                  <div class="batch-cover-thumb">${origCoverHtml}</div>
+                  <div class="batch-meta-list">${beforeRows}</div>
+                </div>
+                <div class="batch-lrc-box">
+                  <pre class="batch-lrc-pre ${origLyrics ? "" : "empty-lrc"}">${escapeHtml(origLyrics || t("batchNoLyricsOrig"))}</pre>
+                  <div class="batch-lrc-resize-handle"><span class="lyrics-grip"></span></div>
+                </div>
+              </div>
+
+              <!-- Right: After (Scraped Result) -->
+              <div class="batch-compare-col after">
+                <div class="batch-col-title">
+                  <span>${escapeHtml(t("batchAfterTitle"))}</span>
+                  <span class="mini-tag ${prop.cover_url ? "ok" : ""}">${escapeHtml(prop.cover_url ? t("batchCoverUpdated") : t("batchCoverKeep"))}</span>
+                </div>
+                <div class="batch-col-top">
+                  <div class="batch-cover-thumb">${afterCoverHtml}</div>
+                  <div class="batch-meta-list">${afterRows}</div>
+                </div>
+                <div class="batch-lrc-box">
+                  <pre class="batch-lrc-pre ${afterLyrics ? "" : "empty-lrc"}">${escapeHtml(afterLyrics || t("batchNoLyricsOrig"))}</pre>
+                  <div class="batch-lrc-resize-handle"><span class="lyrics-grip"></span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  // Delegated vertical resizer for Batch Preview lyrics boxes (syncs Before & After height in same card!)
+  $("#batch-preview-list").addEventListener("mousedown", (e) => {
+    const handle = e.target.closest(".batch-lrc-resize-handle");
+    if (!handle) return;
+    e.preventDefault();
+    const card = handle.closest(".batch-item-card");
+    const pres = card ? Array.from(card.querySelectorAll(".batch-lrc-pre")) : [];
+    if (!pres.length) return;
+    const startY = e.clientY;
+    const startH = pres[0].getBoundingClientRect().height;
+    handle.classList.add("active");
+    document.body.classList.add("is-resizing");
+
+    function onMove(ev) {
+      const nextH = Math.max(68, Math.min(500, Math.round(startH + (ev.clientY - startY))));
+      pres.forEach((el) => {
+        el.style.height = `${nextH}px`;
+      });
+    }
+
+    function onUp() {
+      handle.classList.remove("active");
+      document.body.classList.remove("is-resizing");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    }
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
+  $("#batch-preview-list").addEventListener("click", (e) => {
+    const removeBtn = e.target.closest("[data-batch-remove]");
+    if (!removeBtn) return;
+    const idx = Number(removeBtn.getAttribute("data-batch-remove"));
+    if (idx >= 0 && idx < batchPreviewItems.length) {
+      batchPreviewItems.splice(idx, 1);
+      renderBatchPreviewList();
+    }
+  });
+
+  $("#btn-batch-prune").addEventListener("click", () => {
+    batchPreviewItems = batchPreviewItems.filter((item) => item.ok && item.has_changes);
+    renderBatchPreviewList();
+  });
+
+  $("#btn-batch-scrape").addEventListener("click", () => {
+    const targets = getBatchTargets();
+    batchPreviewItems = [];
+    $("#batch-target-desc").textContent =
+      state.selectedPaths.size > 0
+        ? t("batchTargetSelected", { n: targets.length })
+        : t("batchTargetAll", { n: targets.length });
+    $("#batch-progress-wrap").classList.add("hidden");
+    $("#batch-progress-bar").style.width = "0%";
+    $("#batch-progress-text").textContent = "";
+    renderBatchPreviewList();
+    $("#batch-modal").classList.remove("hidden");
+  });
+
+  function closeBatchModal() {
+    $("#batch-modal").classList.add("hidden");
+  }
+  $("#btn-close-batch").addEventListener("click", closeBatchModal);
+  $("#btn-cancel-batch").addEventListener("click", closeBatchModal);
+
+  // Step 1: Scrape Preview ONLY (read-only, nothing written to disk)
+  $("#btn-start-batch").addEventListener("click", async () => {
+    const targets = getBatchTargets();
+    if (!targets.length) return;
+    const startBtn = $("#btn-start-batch");
+    const commitBtn = $("#btn-commit-batch");
+    startBtn.disabled = true;
+    commitBtn.disabled = true;
+    batchPreviewItems = [];
+    renderBatchPreviewList();
+
+    $("#batch-progress-wrap").classList.remove("hidden");
+    const barEl = $("#batch-progress-bar");
+    const txtEl = $("#batch-progress-text");
+
+    const overwrite = $("#batch-overwrite").checked;
+    const scrapeCover = $("#batch-cover").checked;
+    const scrapeLyrics = $("#batch-lyrics").checked;
+    const sources = getSelectedSources();
+
+    for (let i = 0; i < targets.length; i++) {
+      const p = targets[i];
+      barEl.style.width = `${Math.round(((i + 0.3) / targets.length) * 100)}%`;
+      txtEl.textContent =
+        getLang() === "en"
+          ? `Scraping preview ${i + 1} / ${targets.length}: ${p}`
+          : `正在刮削预览 (${i + 1} / ${targets.length})：${p}`;
+      try {
+        const res = await api("/api/tracks/batch-preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            paths: [p],
+            overwrite_existing: overwrite,
+            scrape_cover: scrapeCover,
+            scrape_lyrics: scrapeLyrics,
+            sources,
+          }),
+        });
+        const item = res.results && res.results[0];
+        if (item) batchPreviewItems.push(item);
+      } catch (err) {
+        batchPreviewItems.push({ path: p, filename: p, ok: false, message: err.message });
+      }
+      barEl.style.width = `${Math.round(((i + 1) / targets.length) * 100)}%`;
+      renderBatchPreviewList();
+    }
+
+    const readyCount = getReadyBatchItems().length;
+    txtEl.textContent =
+      getLang() === "en"
+        ? `Preview complete: ${readyCount} track(s) ready to save. Remove any incorrect match before saving.`
+        : `刮削预览完成：共 ${readyCount} 首可保存。请核对列表，如有刮错可点击右侧「移除」，确认无误后再点「确认保存」。`;
+    startBtn.disabled = false;
+  });
+
+  // Step 2: Commit ONLY the remaining user-confirmed items to disk
+  $("#btn-commit-batch").addEventListener("click", async () => {
+    const toSave = getReadyBatchItems();
+    if (!toSave.length) return;
+    const startBtn = $("#btn-start-batch");
+    const commitBtn = $("#btn-commit-batch");
+    startBtn.disabled = true;
+    commitBtn.disabled = true;
+
+    $("#batch-progress-wrap").classList.remove("hidden");
+    const barEl = $("#batch-progress-bar");
+    const txtEl = $("#batch-progress-text");
+    const exportLrc = $("#batch-export-lrc").checked;
+
+    let savedOk = 0;
+    for (let i = 0; i < toSave.length; i++) {
+      const item = toSave[i];
+      const prop = item.proposed || {};
+      barEl.style.width = `${Math.round(((i + 0.3) / toSave.length) * 100)}%`;
+      txtEl.textContent =
+        getLang() === "en"
+          ? `Saving ${i + 1} / ${toSave.length}: ${item.filename || item.path}`
+          : `正在写入原文件 (${i + 1} / ${toSave.length})：${item.filename || item.path}`;
+
+      try {
+        const res = await api("/api/tracks/batch-commit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: [
+              {
+                path: item.path,
+                title: prop.title,
+                artist: prop.artist,
+                album: prop.album,
+                album_artist: prop.album_artist,
+                track: prop.track,
+                year: prop.year,
+                genre: prop.genre,
+                lyrics: prop.lyrics,
+                cover_url: prop.cover_url,
+                source: item.source || "",
+                export_lrc: exportLrc,
+              },
+            ],
+          }),
+        });
+        const r = res.results && res.results[0];
+        if (r && r.ok) {
+          savedOk++;
+          item._saved = true;
+          if (r.track) {
+            updateTrackInList(r.track);
+            if (state.activePath === r.track.path) renderEditor(r.track);
+          }
+        } else {
+          item.ok = false;
+          item.message = (r && r.message) || "保存失败";
+        }
+      } catch (err) {
+        item.ok = false;
+        item.message = err.message;
+      }
+      barEl.style.width = `${Math.round(((i + 1) / toSave.length) * 100)}%`;
+      renderBatchPreviewList();
+    }
+
+    txtEl.textContent =
+      getLang() === "en"
+        ? `Saved ${savedOk} / ${toSave.length} track(s) to server.`
+        : `批量保存完成：已成功写入 ${savedOk} / ${toSave.length} 首歌曲。`;
+    toast(
+      getLang() === "en"
+        ? `Batch saved ${savedOk} / ${toSave.length}`
+        : `批量保存完成：成功 ${savedOk} / ${toSave.length} 首`
+    );
+    startBtn.disabled = false;
+  });
+
+  // ---------------------------------------------------------------------------
+  // Custom Theme-Aware Audio Player Controls
+  // ---------------------------------------------------------------------------
+
+  const audioEl = $("#audio-player");
+  const playBtn = $("#btn-audio-play");
+  const muteBtn = $("#btn-audio-mute");
+  const seekRange = $("#audio-seek");
+  const volRange = $("#audio-volume");
+  let isSeekingAudio = false;
+
+  function initCustomAudioPlayer() {
+    const savedVol = Number(localStorage.getItem("mts_volume"));
+    if (!Number.isNaN(savedVol) && savedVol >= 0 && savedVol <= 100 && localStorage.getItem("mts_volume") !== null) {
+      volRange.value = String(savedVol);
+      audioEl.volume = savedVol / 100;
+    } else {
+      audioEl.volume = 0.85;
+    }
+
+    playBtn.addEventListener("click", () => {
+      if (!audioEl.src) return;
+      if (audioEl.paused) {
+        audioEl.play().catch((err) => toast(err.message, "err"));
+      } else {
+        audioEl.pause();
+      }
+    });
+
+    muteBtn.addEventListener("click", () => {
+      audioEl.muted = !audioEl.muted;
+      syncAudioPlayerUI();
+    });
+
+    volRange.addEventListener("input", () => {
+      const v = Number(volRange.value);
+      audioEl.volume = v / 100;
+      if (v > 0 && audioEl.muted) audioEl.muted = false;
+      localStorage.setItem("mts_volume", String(v));
+      syncAudioPlayerUI();
+    });
+
+    seekRange.addEventListener("input", () => {
+      isSeekingAudio = true;
+      if (audioEl.duration && Number.isFinite(audioEl.duration)) {
+        const target = (Number(seekRange.value) / 1000) * audioEl.duration;
+        $("#audio-time-cur").textContent = formatDuration(target);
+      }
+    });
+
+    seekRange.addEventListener("change", () => {
+      if (audioEl.duration && Number.isFinite(audioEl.duration)) {
+        audioEl.currentTime = (Number(seekRange.value) / 1000) * audioEl.duration;
+      }
+      isSeekingAudio = false;
+    });
+
+    audioEl.addEventListener("play", syncAudioPlayerUI);
+    audioEl.addEventListener("pause", syncAudioPlayerUI);
+    audioEl.addEventListener("ended", syncAudioPlayerUI);
+    audioEl.addEventListener("loadedmetadata", () => {
+      if (audioEl.duration && Number.isFinite(audioEl.duration)) {
+        $("#audio-time-dur").textContent = formatDuration(audioEl.duration);
+      }
+    });
+    audioEl.addEventListener("timeupdate", () => {
+      if (isSeekingAudio) return;
+      const cur = audioEl.currentTime || 0;
+      const dur = audioEl.duration || 0;
+      $("#audio-time-cur").textContent = formatDuration(cur);
+      if (dur > 0 && Number.isFinite(dur)) {
+        $("#audio-time-dur").textContent = formatDuration(dur);
+        seekRange.value = String(Math.round((cur / dur) * 1000));
+      }
+    });
+  }
+
+  function syncAudioPlayerUI() {
+    playBtn.textContent = audioEl.paused ? t("audioPlay") : t("audioPause");
+    muteBtn.textContent = audioEl.muted || audioEl.volume === 0 ? t("audioUnmute") : t("audioMute");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Bootstrap
+  // ---------------------------------------------------------------------------
+
+  applyStaticI18n();
+  document.title = t("appTitle");
+  applyTheme(state.theme);
+  applyViewMode(state.viewMode);
+  updateSortUI();
+  initCustomAudioPlayer();
+  syncAudioPlayerUI();
+  renderSourceDropdown();
+  initResizers();
+  checkAuth();
+})();

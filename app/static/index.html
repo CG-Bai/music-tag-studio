@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MusicTag Studio · 音乐元数据刮削工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/static/voice.svg" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <!-- Login / First-Time Setup Overlay -->
+  <div id="login-overlay" class="overlay hidden">
+    <div class="login-card">
+      <div class="brand-badge"><img src="/static/voice.svg" class="brand-svg-lg" alt="MusicTag Studio" /></div>
+      <h1 id="auth-title">MusicTag Studio</h1>
+      <p id="auth-subtitle" class="muted" data-i18n="loginSubtitle">服务器本地音乐元数据、封面与歌词刮削工具</p>
+      <form id="login-form">
+        <label>
+          <span data-i18n="username">用户名</span>
+          <input type="text" id="login-username" autocomplete="username" data-i18n-ph="usernamePlaceholder" placeholder="请输入用户名" required />
+        </label>
+        <label>
+          <span data-i18n="password">密码</span>
+          <input type="password" id="login-password" autocomplete="current-password" data-i18n-ph="passwordPlaceholder" placeholder="至少 6 位字符" required />
+        </label>
+        <label id="login-confirm-wrap" class="hidden">
+          <span data-i18n="confirmPassword">确认密码</span>
+          <input type="password" id="login-password-confirm" autocomplete="new-password" data-i18n-ph="confirmPasswordPlaceholder" placeholder="请再次输入密码" />
+        </label>
+        <p id="login-error" class="error-text hidden"></p>
+        <button type="submit" id="btn-auth-submit" class="btn btn-primary btn-block" data-i18n="loginSubmit">登录工作台</button>
+      </form>
+      <p id="setup-hint" class="muted small hidden" style="margin-top: 12px;" data-i18n="setupHint">
+        账号信息将加密保存至挂载目录 /data/auth.json，重启容器不丢失；注册完成后自动关闭注册入口。
+      </p>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <a href="/" class="brand-link" id="brand-home-link">
+          <span class="logo-icon"><img src="/static/voice.svg" class="brand-svg" alt="MusicTag Studio" /></span>
+          <span class="logo-title">MusicTag Studio</span>
+        </a>
+        <span id="user-greeting" class="pill-badge">Docker / 1Panel</span>
+      </div>
+      <div class="topbar-actions">
+        <label class="btn btn-secondary">
+          <span data-i18n="uploadLocal">上传本地音频</span>
+          <input type="file" id="quick-upload-input" multiple accept=".mp3,.flac,.m4a,.mp4,.ogg,.opus,.wav" hidden />
+        </label>
+        <button id="btn-batch-scrape" class="btn btn-accent" disabled data-i18n="batchScrape">批量刮削</button>
+        <button id="btn-toggle-lang" class="btn btn-secondary" data-i18n="langSwitch">EN</button>
+        <button id="btn-toggle-theme" class="btn btn-secondary">浅色模式</button>
+        <a href="/admin" class="btn btn-secondary" data-i18n="adminCenter">后台管理</a>
+        <button id="btn-logout" class="btn btn-ghost hidden" data-i18n="logout">退出登录</button>
+      </div>
+    </header>
+
+    <main id="workspace" class="workspace">
+      <!-- Left Pane: Server Music Directory / Temp Local Staging + 3 View Modes -->
+      <section id="pane-left" class="pane pane-left">
+        <div class="pane-header left-header">
+          <div class="left-scope-row">
+            <div class="scope-switch" role="group">
+              <button id="btn-scope-server" class="scope-btn active" data-scope="server" data-i18n="scopeServer">服务器目录</button>
+              <button id="btn-scope-temp" class="scope-btn" data-scope="temp"><span data-i18n="scopeTemp">本机暂存</span> <span id="temp-count-badge" class="tab-cnt">0</span></button>
+            </div>
+            <div class="view-switch" role="group">
+              <button id="btn-view-list" class="view-btn active" data-view="list" data-i18n="viewList">列表</button>
+              <button id="btn-view-grid" class="view-btn" data-view="grid" data-i18n="viewGrid">图标</button>
+              <button id="btn-view-filename" class="view-btn" data-view="filename" data-i18n="viewFilename">文件名</button>
+            </div>
+          </div>
+
+          <div id="server-nav-wrap">
+            <div class="dir-nav-row">
+              <button id="btn-dir-up" class="btn btn-xs btn-secondary" disabled data-i18n="parentDir">返回上级</button>
+              <button id="btn-dir-root" class="btn btn-xs btn-secondary" data-i18n="rootDir">根目录</button>
+              <button id="btn-dir-refresh" class="btn btn-xs btn-ghost" data-i18n="refresh">刷新</button>
+            </div>
+            <div id="dir-breadcrumb" class="dir-breadcrumb" style="margin-top:6px;">根目录</div>
+          </div>
+
+          <div id="temp-nav-wrap" class="temp-nav-bar hidden">
+            <span class="muted small" data-i18n="tempAreaDesc">仅暂存于容器临时区，不会写入服务器音乐目录</span>
+            <button id="btn-temp-clear" class="btn btn-xs btn-ghost danger-text" data-i18n="clearTemp">清空暂存</button>
+          </div>
+
+          <div class="left-tools-row">
+            <input type="search" id="queue-filter" class="input-sm" data-i18n-ph="filterPlaceholder" placeholder="筛选当前目录歌曲或文件夹..." />
+          </div>
+
+          <div class="left-sort-row">
+            <span class="muted small" data-i18n="sortLabel">排序</span>
+            <select id="sort-field" class="select-xs">
+              <option value="filename" data-i18n="sortFilename">文件名</option>
+              <option value="title" data-i18n="sortTitle">歌名</option>
+              <option value="artist" data-i18n="sortArtist">歌手</option>
+              <option value="album" data-i18n="sortAlbum">专辑</option>
+              <option value="year" data-i18n="sortYear">年份</option>
+              <option value="duration" data-i18n="sortDuration">时长</option>
+              <option value="mtime" data-i18n="sortMtime">修改时间</option>
+              <option value="size" data-i18n="sortSize">文件大小</option>
+            </select>
+            <button id="btn-sort-dir" type="button" class="btn btn-xs btn-secondary">正序</button>
+          </div>
+
+          <div class="left-meta-row">
+            <div class="left-meta-info">
+              <span id="dir-summary" class="muted small">0 首歌曲</span>
+              <span id="selected-summary" class="count-chip">已选 0</span>
+            </div>
+            <div class="left-meta-actions">
+              <label id="lbl-include-sub" class="checkbox-inline">
+                <input type="checkbox" id="chk-include-sub" />
+                <span data-i18n="includeSubdirs">含子目录</span>
+              </label>
+              <button id="btn-select-all" class="btn-link" data-i18n="selectAll">全选</button>
+              <button id="btn-clear-select" class="btn-link" data-i18n="clearSelect">取消</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="dir-content" class="dir-content">
+          <div class="empty-state">
+            <p data-i18n="loadingDir">正在读取服务器目录...</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Left-Middle Resizer -->
+      <div id="resizer-left" class="pane-resizer">
+        <span class="resizer-pill"></span>
+      </div>
+
+      <!-- Middle Pane: Tag Editor (Scrollable Content + Permanently Pinned Footer) -->
+      <section id="pane-middle" class="pane pane-editor">
+        <div id="editor-empty" class="empty-state full">
+          <p class="empty-title" data-i18n="editorEmptyTitle">在左侧目录选择一首歌曲开始编辑</p>
+          <p class="muted small" data-i18n="editorEmptyDesc">支持 FLAC、MP3、M4A、OGG、OPUS、WAV 元数据、高清封面与同步歌词写入；支持左侧勾选热区按住左键滑动多选。</p>
+        </div>
+
+        <div id="editor-content" class="editor-content hidden">
+          <div class="editor-scroll-area">
+            <div class="editor-top">
+              <div class="cover-box">
+                <img id="cover-preview" class="cover-img hidden" alt="Cover" />
+                <div id="cover-placeholder" class="cover-placeholder" data-i18n="noCover">无封面</div>
+                <div class="cover-actions">
+                  <label class="btn btn-xs btn-secondary">
+                    <span data-i18n="changeCover">更换封面</span>
+                    <input type="file" id="cover-file-input" accept="image/jpeg,image/png,image/webp" hidden />
+                  </label>
+                  <button id="btn-clear-cover" class="btn btn-xs btn-ghost" data-i18n="clearCover">清除</button>
+                </div>
+              </div>
+
+              <div class="track-header-info">
+                <div class="filename-line">
+                  <span id="track-format-badge" class="format-badge">FLAC</span>
+                  <span id="track-filename" class="filename-text"></span>
+                </div>
+                <div id="track-relpath" class="relpath-text muted"></div>
+                <div id="track-tech-info" class="tech-info muted"></div>
+                <div class="audio-row">
+                  <audio id="audio-player" preload="metadata"></audio>
+                  <div class="custom-player">
+                    <button id="btn-audio-play" type="button" class="btn btn-xs btn-primary player-play-btn" data-i18n="audioPlay">播放</button>
+                    <span id="audio-time-cur" class="player-time">00:00</span>
+                    <input id="audio-seek" type="range" class="player-range" min="0" max="1000" value="0" />
+                    <span id="audio-time-dur" class="player-time muted">00:00</span>
+                    <button id="btn-audio-mute" type="button" class="btn btn-xs btn-ghost player-mute-btn" data-i18n="audioMute">静音</button>
+                    <input id="audio-volume" type="range" class="player-vol-range" min="0" max="100" value="85" />
+                  </div>
+                  <a id="btn-download-track" class="btn btn-xs btn-secondary" download data-i18n="downloadOrig">下载原文件</a>
+                </div>
+              </div>
+            </div>
+
+            <div class="editor-toolbar">
+              <button id="btn-parse-filename" class="btn btn-xs btn-secondary" data-i18n="parseFilename">从文件名提取</button>
+              <button id="btn-quick-search" class="btn btn-xs btn-accent" data-i18n="onlineSearch">联网搜索</button>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-auto-search" checked />
+                <span data-i18n="autoSearch">切歌自动搜索</span>
+              </label>
+            </div>
+
+            <div class="form-grid">
+              <label>
+                <span data-i18n="fieldTitle">歌名 (Title)</span>
+                <input type="text" id="field-title" data-i18n-ph="fieldTitlePh" placeholder="歌曲标题" />
+              </label>
+              <label>
+                <span data-i18n="fieldArtist">歌手 (Artist)</span>
+                <input type="text" id="field-artist" data-i18n-ph="fieldArtistPh" placeholder="演唱者 / 艺术家" />
+              </label>
+              <label>
+                <span data-i18n="fieldAlbum">专辑 (Album)</span>
+                <input type="text" id="field-album" data-i18n-ph="fieldAlbumPh" placeholder="所属专辑" />
+              </label>
+              <label>
+                <span data-i18n="fieldAlbumArtist">专辑歌手 (Album Artist)</span>
+                <input type="text" id="field-album-artist" data-i18n-ph="fieldAlbumArtistPh" placeholder="专辑艺术家" />
+              </label>
+              <div class="form-row-3">
+                <label>
+                  <span data-i18n="fieldTrack">音轨号</span>
+                  <input type="text" id="field-track" data-i18n-ph="fieldTrackPh" placeholder="如 1 或 1/12" />
+                </label>
+                <label>
+                  <span data-i18n="fieldYear">年份</span>
+                  <input type="text" id="field-year" data-i18n-ph="fieldYearPh" placeholder="如 2024" />
+                </label>
+                <label>
+                  <span data-i18n="fieldGenre">流派</span>
+                  <input type="text" id="field-genre" data-i18n-ph="fieldGenrePh" placeholder="如 Pop" />
+                </label>
+              </div>
+            </div>
+
+            <div class="lyrics-section">
+              <div class="lyrics-header">
+                <span data-i18n="lyricsLabel">内嵌歌词 (Lyrics / LRC)</span>
+                <div class="lyrics-header-actions">
+                  <label class="btn btn-xs btn-secondary">
+                    <span data-i18n="importLyrics">导入歌词</span>
+                    <input type="file" id="lyrics-file-input" accept=".lrc,.txt,text/plain" hidden />
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="chk-export-lrc" />
+                    <span data-i18n="exportLrc">保存时同时导出同名 .lrc 文件</span>
+                  </label>
+                </div>
+              </div>
+              <div class="lyrics-box">
+                <textarea id="field-lyrics" data-i18n-ph="lyricsPlaceholder" placeholder="暂无歌词，可在右侧「歌词」候选中一键填入、点击上方「导入歌词」，或手动粘贴..."></textarea>
+                <div id="lyrics-resize-handle" class="lyrics-resize-handle">
+                  <span class="lyrics-grip"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Permanently Pinned Footer -->
+          <div class="editor-footer">
+            <span id="save-status" class="muted small"></span>
+            <div class="footer-btns">
+              <button id="btn-reload-track" class="btn btn-secondary" data-i18n="resetChanges">重置修改</button>
+              <button id="btn-export-track" class="btn btn-secondary" data-i18n="exportDownload" data-i18n-title="exportDownloadTip">仅下载修改版</button>
+              <button id="btn-save-track" class="btn btn-primary" data-i18n="saveToServer">保存写入原文件</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Middle-Right Resizer -->
+      <div id="resizer-right" class="pane-resizer">
+        <span class="resizer-pill"></span>
+      </div>
+
+      <!-- Right Pane: Online Search Candidates -->
+      <section id="pane-right" class="pane pane-search">
+        <div class="pane-header">
+          <h2 data-i18n="onlineCandidates">在线匹配候选</h2>
+          <form id="search-form" class="search-form">
+            <div class="search-inputs">
+              <input type="text" id="search-title" class="input-sm" data-i18n-ph="searchTitlePh" placeholder="歌名" />
+              <input type="text" id="search-artist" class="input-sm" data-i18n-ph="searchArtistPh" placeholder="歌手（可选）" />
+            </div>
+            <div class="search-controls">
+              <div class="source-menu-wrap">
+                <button type="button" id="btn-source-menu" class="btn btn-xs btn-secondary">刮削源 (已选 8)</button>
+                <div id="source-dropdown" class="source-dropdown hidden">
+                  <div class="source-dropdown-head">
+                    <span class="muted small" data-i18n="sourcesSwipeHint">按住左键上下滑动可快速多选</span>
+                    <div class="source-quick-btns">
+                      <button type="button" id="btn-src-all" class="btn-link" data-i18n="sourcesAll">全选</button>
+                      <button type="button" id="btn-src-cn" class="btn-link" data-i18n="sourcesCn">常用中文</button>
+                      <button type="button" id="btn-src-none" class="btn-link" data-i18n="sourcesNone">清空</button>
+                    </div>
+                  </div>
+                  <div id="source-list" class="source-list"></div>
+                </div>
+              </div>
+              <button type="submit" id="btn-do-search" class="btn btn-xs btn-primary" data-i18n="searchBtn">搜索</button>
+            </div>
+          </form>
+          <div class="tabs">
+            <button class="tab active" data-tab="combined"><span data-i18n="tabCombined">全部</span> <span id="cnt-combined" class="tab-cnt">0</span></button>
+            <button class="tab" data-tab="metadata"><span data-i18n="tabMetadata">元数据</span> <span id="cnt-meta" class="tab-cnt">0</span></button>
+            <button class="tab" data-tab="covers"><span data-i18n="tabCovers">封面</span> <span id="cnt-covers" class="tab-cnt">0</span></button>
+            <button class="tab" data-tab="lyrics"><span data-i18n="tabLyrics">歌词</span> <span id="cnt-lyrics" class="tab-cnt">0</span></button>
+          </div>
+        </div>
+
+        <div id="search-loading" class="loading-bar hidden" data-i18n="searchingBar">正在并发检索多源数据...</div>
+
+        <div class="tab-panels">
+          <div id="panel-combined" class="tab-panel active">
+            <div class="empty-state small-empty"><p class="muted" data-i18n="emptyCombinedHint">选中歌曲后点击搜索，可在此一键同时应用元数据、封面与歌词</p></div>
+          </div>
+          <div id="panel-metadata" class="tab-panel">
+            <div class="empty-state small-empty"><p class="muted" data-i18n="emptyMetaHint">选中歌曲后点击搜索获取候选元数据</p></div>
+          </div>
+          <div id="panel-covers" class="tab-panel">
+            <div class="empty-state small-empty"><p class="muted" data-i18n="emptyCoverHint">搜索后将在此展示高清封面候选</p></div>
+          </div>
+          <div id="panel-lyrics" class="tab-panel">
+            <div class="empty-state small-empty"><p class="muted" data-i18n="emptyLyricsHint">搜索后将在此展示同步 LRC / 文本歌词</p></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Batch Scrape Preview & Review Modal -->
+  <div id="batch-modal" class="overlay hidden">
+    <div class="modal-card modal-xxl">
+      <div class="modal-header">
+        <div>
+          <h3 data-i18n="batchTitle">批量刮削预览与确认</h3>
+          <p id="batch-target-desc" class="muted small"></p>
+        </div>
+        <button id="btn-close-batch" class="btn btn-xs btn-ghost" data-i18n="close">关闭</button>
+      </div>
+
+      <div class="batch-config-bar">
+        <div class="batch-options-row">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="batch-overwrite" />
+            <span data-i18n="batchOverwrite">覆盖已有标签与封面（不勾选则仅补全空白字段）</span>
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="batch-cover" checked />
+            <span data-i18n="batchCover">匹配高清封面</span>
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="batch-lyrics" checked />
+            <span data-i18n="batchLyrics">匹配同步歌词</span>
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="batch-export-lrc" />
+            <span data-i18n="batchExportLrc">保存时导出 .lrc</span>
+          </label>
+        </div>
+        <div class="batch-action-row">
+          <span class="muted small" data-i18n="batchNote">刮削预览不会修改任何原文件；请核对结果并移除错误项后再点击右下角保存。</span>
+          <div class="batch-action-btns">
+            <button id="btn-batch-prune" class="btn btn-xs btn-ghost hidden" data-i18n="batchPruneInvalid">移除失败/无变更项</button>
+            <button id="btn-start-batch" class="btn btn-accent" data-i18n="startBatchPreview">开始刮削预览</button>
+          </div>
+        </div>
+        <div id="batch-progress-wrap" class="hidden">
+          <div class="progress-track"><div id="batch-progress-bar" class="progress-bar"></div></div>
+          <div id="batch-progress-text" class="muted small"></div>
+        </div>
+      </div>
+
+      <div id="batch-preview-list" class="batch-preview-list">
+        <div class="empty-state small-empty">
+          <p class="muted" data-i18n="batchEmptyPreview">点击上方「开始刮削预览」获取所有选中歌曲的匹配信息，确认无误后再保存。</p>
+        </div>
+      </div>
+
+      <div class="modal-footer batch-footer">
+        <span id="batch-summary-text" class="muted small"></span>
+        <div class="footer-btns">
+          <button id="btn-cancel-batch" class="btn btn-ghost" data-i18n="close">关闭</button>
+          <button id="btn-commit-batch" class="btn btn-primary" disabled data-i18n="commitBatchSave">确认保存 (0)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global Windows File Explorer Drag-and-Drop Overlay -->
+  <div id="global-drop-overlay" class="drop-overlay hidden">
+    <div class="drop-overlay-box">
+      <div class="drop-overlay-title" data-i18n="dropOverlayTitle">松开鼠标导入音频文件</div>
+      <div class="muted small" data-i18n="dropOverlaySub">文件将进入「本机暂存」临时区，不会写入或污染 Linux 服务器音乐目录</div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/static/i18n.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

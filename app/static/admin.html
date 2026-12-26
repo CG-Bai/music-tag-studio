@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>后台管理中心 · MusicTag Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/static/voice.svg" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <a href="/" class="brand-link" title="MusicTag Studio">
+          <span class="logo-icon"><img src="/static/voice.svg" class="brand-svg" alt="MusicTag Studio" /></span>
+          <span class="logo-title">MusicTag Studio</span>
+        </a>
+        <span class="pill-badge" data-i18n="adminHeading">后台管理中心</span>
+      </div>
+      <div class="topbar-actions">
+        <a href="/" class="btn btn-primary" data-i18n="backToWorkspace">返回工作台</a>
+        <button id="btn-toggle-lang" class="btn btn-secondary" data-i18n="langSwitch">EN</button>
+        <button id="btn-toggle-theme" class="btn btn-secondary">浅色模式</button>
+        <button id="btn-logout" class="btn btn-ghost hidden" data-i18n="logout">退出登录</button>
+      </div>
+    </header>
+
+    <main class="admin-page-main">
+      <div class="admin-page-shell">
+        <div class="admin-page-header">
+          <div>
+            <h1 data-i18n="adminHeading">后台管理中心</h1>
+            <p class="muted small" data-i18n="adminSubtitle">管理个人资料、账号安全、操作历史记录与高级刮削源配置</p>
+          </div>
+          <div class="admin-tabs inline-tabs">
+            <button class="admin-tab active" data-admin-tab="history" data-i18n="adminTabHistory">操作记录</button>
+            <button class="admin-tab" data-admin-tab="profile" data-i18n="adminTabProfile">个人资料与账号</button>
+            <button class="admin-tab" data-admin-tab="integrations" data-i18n="adminTabIntegrations">高级刮削源配置</button>
+          </div>
+        </div>
+
+        <!-- Tab 1: Operation History -->
+        <section id="admin-panel-history" class="admin-panel active">
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-label" data-i18n="statTotal">累计操作</div>
+              <div id="stat-total" class="stat-value">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label" data-i18n="statSaved">保存修改</div>
+              <div id="stat-saved" class="stat-value ok">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label" data-i18n="statScrapeOk">刮削成功</div>
+              <div id="stat-scrape-ok" class="stat-value ok">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label" data-i18n="statScrapeFail">刮削失败</div>
+              <div id="stat-scrape-fail" class="stat-value err">0</div>
+            </div>
+          </div>
+
+          <div class="history-toolbar">
+            <select id="hist-filter-action" class="select-sm">
+              <option value="" data-i18n="filterAllActions">全部操作</option>
+              <option value="save" data-i18n="actionSave">保存修改</option>
+              <option value="auto_scrape" data-i18n="actionAutoScrape">自动刮削</option>
+              <option value="export" data-i18n="actionExport">仅下载修改版</option>
+              <option value="upload" data-i18n="actionUpload">文件上传</option>
+            </select>
+            <select id="hist-filter-status" class="select-sm">
+              <option value="" data-i18n="filterAllStatus">全部状态</option>
+              <option value="success" data-i18n="statusOk">成功</option>
+              <option value="failed" data-i18n="statusFail">失败</option>
+            </select>
+            <input type="search" id="hist-filter-kw" class="input-sm" data-i18n-ph="histSearchPh" placeholder="搜索歌曲名、路径或详情..." />
+            <button id="btn-hist-refresh" class="btn btn-xs btn-secondary" data-i18n="refresh">刷新</button>
+            <button id="btn-hist-clear" class="btn btn-xs btn-ghost danger-text" data-i18n="clearHistory">清空记录</button>
+          </div>
+
+          <div class="history-table-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th style="width:152px;" data-i18n="colTime">时间</th>
+                  <th style="width:96px;" data-i18n="colType">类型</th>
+                  <th data-i18n="colSong">歌曲 / 文件路径</th>
+                  <th style="width:110px;" data-i18n="colSource">刮削源</th>
+                  <th data-i18n="colDetail">详情</th>
+                  <th style="width:74px;" data-i18n="colStatus">状态</th>
+                </tr>
+              </thead>
+              <tbody id="history-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Tab 2: Profile & Password -->
+        <section id="admin-panel-profile" class="admin-panel">
+          <div class="admin-two-col">
+            <form id="profile-form" class="admin-card">
+              <h4 data-i18n="profileCardTitle">个人资料</h4>
+              <label>
+                <span data-i18n="nickname">昵称</span>
+                <input type="text" id="prof-nickname" data-i18n-ph="nicknamePh" placeholder="显示在顶部栏的个人称呼" />
+              </label>
+              <label>
+                <span data-i18n="email">联系邮箱</span>
+                <input type="text" id="prof-email" data-i18n-ph="emailPh" placeholder="可选" />
+              </label>
+              <label>
+                <span data-i18n="bio">个人备注</span>
+                <textarea id="prof-bio" rows="4" data-i18n-ph="bioPh" placeholder="可选，记录个人音乐库说明等"></textarea>
+              </label>
+              <div class="admin-card-footer">
+                <button type="submit" class="btn btn-primary" data-i18n="saveProfile">保存个人资料</button>
+              </div>
+            </form>
+
+            <form id="pwd-form" class="admin-card">
+              <h4 data-i18n="securityCardTitle">账号与密码安全</h4>
+              <label>
+                <span data-i18n="adminUsername">管理员用户名</span>
+                <input type="text" id="pwd-username" required />
+              </label>
+              <label>
+                <span data-i18n="currentPassword">当前密码</span>
+                <input type="password" id="pwd-current" autocomplete="current-password" required />
+              </label>
+              <label>
+                <span data-i18n="newPassword">新密码（至少 6 位）</span>
+                <input type="password" id="pwd-new" autocomplete="new-password" required />
+              </label>
+              <label>
+                <span data-i18n="confirmNewPassword">确认新密码</span>
+                <input type="password" id="pwd-new-confirm" autocomplete="new-password" required />
+              </label>
+              <p id="pwd-error" class="error-text hidden"></p>
+              <div class="admin-card-footer">
+                <button type="submit" class="btn btn-primary" data-i18n="updatePassword">更新账号密码</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- Tab 3: Spotify & Scraper Config -->
+        <section id="admin-panel-integrations" class="admin-panel">
+          <form id="spotify-form" class="admin-card" style="max-width:600px;">
+            <h4 data-i18n="spotifyTitle">Spotify 官方 API 配置（可选）</h4>
+            <p class="muted small" data-i18n="spotifyDesc"></p>
+            <div id="spotify-status-badge" class="pill-badge" style="align-self:flex-start;">未配置</div>
+            <label>
+              <span>Spotify Client ID</span>
+              <input type="text" id="sp-client-id" placeholder="Spotify Client ID" />
+            </label>
+            <label>
+              <span>Spotify Client Secret</span>
+              <input type="password" id="sp-client-secret" data-i18n-ph="spotifySecretPh" placeholder="留空表示保持原有 Secret 不变" />
+            </label>
+            <div class="admin-card-footer">
+              <button type="submit" class="btn btn-primary" data-i18n="saveSpotify">保存 Spotify 配置</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/static/i18n.js"></script>
+  <script src="/static/admin.js"></script>
+</body>
+</html>
