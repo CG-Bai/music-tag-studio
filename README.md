@@ -9,7 +9,7 @@
 
 | 版本形态 | 适用场景 | 核心特点 |
 | --- | --- | --- |
-| **Windows 桌面版** | Windows 10 / 11 个人电脑本地曲库 | 单文件 `.exe` 双击即用，免登录、默认浅色模式、原生标题栏跟随深/浅色切换、支持多文件夹分层导入与原位写入 |
+| **Windows 桌面版** | Windows 10 / 11 个人电脑本地曲库 | 单文件 `.exe` 双击即用
 | **Docker / 1Panel 网页版** | Linux 服务器 / 1Panel / NAS 远程访问 | 浏览器随时管理 `/music` 曲库、首次访问注册管理员、支持本机暂存区拖拽导入与「仅下载修改版」 |
 
 ---
@@ -28,9 +28,6 @@
 
 ### 1. Windows 独立桌面版专属体验
 - **免安装单文件**：基于原生桌面窗口封装，无需安装 Python 或 Docker，下载 [Releases](https://github.com/CG-Bai/music-tag-studio/releases) 中的 `MusicTagStudio-Windows-x64.exe` 双击即用。
-- **启动纯净空白 + 多文件夹分层展示**：打开软件保持空白列表；可点击顶部「选择文件夹」「打开本地文件」或直接从资源管理器拖入单个/多个文件夹与歌曲。导入多个文件夹时**按独立文件夹层级展示**，不会将多个目录的歌曲混在一个列表中；支持单项移除与「清空列表」（绝不删除磁盘原文件）。
-- **直接修改本机原文件**：无多余暂存区，刮削确认后点击「保存写入原文件」直接原位写入；支持一键「打开所在位置」在 Windows 资源管理器中定位文件。
-- **原生深/浅色标题栏同步**：默认浅色外观，切至深色模式时 Windows 顶部原生标题栏自动同步为深色。
 
 ### 2. Docker / 1Panel 网页版专属体验
 - **服务器目录直连 + URL 路径同步**：左侧栏直接展示挂载的 `/music` 目录，路径同步至浏览器地址栏（如 `/001`），支持鼠标侧键前进/后退与 `F5` 刷新定位。
@@ -62,14 +59,6 @@
 
 > 系统要求：Windows 10 / 11（64 位，系统自带 Microsoft Edge WebView2 运行时即可）。
 
-#### 本机从源码自行打包 `.exe`
-```powershell
-git clone https://github.com/CG-Bai/music-tag-studio.git
-cd music-tag-studio
-pip install -r requirements-desktop.txt
-.\scripts\build_windows.ps1
-```
-构建完成后将在 `dist\MusicTagStudio.exe` 生成独立单文件可执行程序。
 
 ---
 
