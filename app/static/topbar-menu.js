@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const MENU_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17.5" x2="20" y2="17.5"/></svg>`;
+  const MENU_SVG = `<svg class="menu-setting-svg" viewBox="0 0 48 48" width="22" height="22" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="36" height="36" rx="9"/><line x1="18" y1="13" x2="18" y2="23.5"/><circle cx="18" cy="28" r="4.5"/><line x1="18" y1="32.5" x2="18" y2="35"/><line x1="30" y1="13" x2="30" y2="15.5"/><circle cx="30" cy="20" r="4.5"/><line x1="30" y1="24.5" x2="30" y2="35"/></svg>`;
   const GITHUB_URL = "https://github.com/CG-Bai/music-tag-studio";
 
   function escapeHtml(str) {

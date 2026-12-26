@@ -899,6 +899,7 @@
     if (!track) {
       $("#editor-empty").classList.remove("hidden");
       $("#editor-content").classList.add("hidden");
+      $("#synced-player-card").classList.add("hidden");
       $("#audio-player").pause();
       $("#audio-player").removeAttribute("src");
       return;
@@ -906,6 +907,7 @@
 
     $("#editor-empty").classList.add("hidden");
     $("#editor-content").classList.remove("hidden");
+    $("#synced-player-card").classList.remove("hidden");
 
     $("#track-format-badge").textContent = track.format || "";
     $("#track-filename").textContent = track.filename || track.name || "";

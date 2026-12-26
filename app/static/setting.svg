@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="none">
+  <style>
+    .s { stroke: #1e293b; }
+    @media (prefers-color-scheme: dark) {
+      .s { stroke: #e2e8f0; }
+    }
+  </style>
+  <rect class="s" x="6" y="6" width="36" height="36" rx="9" stroke-width="3.6" />
+  <line class="s" x1="18" y1="13" x2="18" y2="23.5" stroke-width="3.4" stroke-linecap="round" />
+  <circle class="s" cx="18" cy="28" r="4.5" stroke-width="3.4" />
+  <line class="s" x1="18" y1="32.5" x2="18" y2="35" stroke-width="3.4" stroke-linecap="round" />
+  <line class="s" x1="30" y1="13" x2="30" y2="15.5" stroke-width="3.4" stroke-linecap="round" />
+  <circle class="s" cx="30" cy="20" r="4.5" stroke-width="3.4" />
+  <line class="s" x1="30" y1="24.5" x2="30" y2="35" stroke-width="3.4" stroke-linecap="round" />
+</svg>

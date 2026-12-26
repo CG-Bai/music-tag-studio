@@ -133,131 +133,134 @@
         <span class="resizer-pill"></span>
       </div>
 
-      <!-- Middle Pane: Tag Editor (Scrollable Content + Permanently Pinned Footer) -->
-      <section id="pane-middle" class="pane pane-editor">
-        <div id="editor-empty" class="empty-state full">
-          <p class="empty-title" data-i18n="editorEmptyTitle">在左侧目录选择一首歌曲开始编辑</p>
-          <p class="muted small" data-i18n="editorEmptyDesc">支持 FLAC、MP3、M4A、OGG、OPUS、WAV 元数据、高清封面与同步歌词写入；支持左侧勾选热区按住左键滑动多选。</p>
-        </div>
+      <!-- Middle Column: Split into Top Editor Card + Bottom Synced Lyrics Player Card -->
+      <section id="pane-middle" class="pane-middle-col">
+        <div class="editor-main-card">
+          <div id="editor-empty" class="empty-state full">
+            <p class="empty-title" data-i18n="editorEmptyTitle">在左侧目录选择一首歌曲开始编辑</p>
+            <p class="muted small" data-i18n="editorEmptyDesc">支持 FLAC、MP3、M4A、OGG、OPUS、WAV 元数据、高清封面与同步歌词写入；支持左侧勾选热区按住左键滑动多选。</p>
+          </div>
 
-        <div id="editor-content" class="editor-content hidden">
-          <div class="editor-scroll-area">
-            <div class="editor-top">
-              <div class="cover-box">
-                <img id="cover-preview" class="cover-img hidden" alt="Cover" />
-                <div id="cover-placeholder" class="cover-placeholder" data-i18n="noCover">无封面</div>
-                <div class="cover-actions">
-                  <label class="btn btn-xs btn-secondary">
-                    <span data-i18n="changeCover">更换封面</span>
-                    <input type="file" id="cover-file-input" accept="image/jpeg,image/png,image/webp" hidden />
-                  </label>
-                  <button id="btn-clear-cover" class="btn btn-xs btn-ghost" data-i18n="clearCover">清除</button>
+          <div id="editor-content" class="editor-content hidden">
+            <div class="editor-scroll-area">
+              <div class="editor-top">
+                <div class="cover-box">
+                  <img id="cover-preview" class="cover-img hidden" alt="Cover" />
+                  <div id="cover-placeholder" class="cover-placeholder" data-i18n="noCover">无封面</div>
                 </div>
-              </div>
 
-              <div class="track-header-info">
-                <div class="filename-line">
-                  <span id="track-format-badge" class="format-badge">FLAC</span>
-                  <span id="track-filename" class="filename-text"></span>
+                <div class="track-header-info">
+                  <div class="filename-line">
+                    <span id="track-format-badge" class="format-badge">FLAC</span>
+                    <span id="track-filename" class="filename-text"></span>
+                  </div>
+                  <div id="track-relpath" class="relpath-text muted"></div>
+                  <div id="track-tech-info" class="tech-info muted"></div>
+                  <div class="cover-inline-actions">
+                    <label class="btn btn-xs btn-secondary">
+                      <span data-i18n="changeCover">更换封面</span>
+                      <input type="file" id="cover-file-input" accept="image/jpeg,image/png,image/webp" hidden />
+                    </label>
+                    <button id="btn-clear-cover" class="btn btn-xs btn-secondary" data-i18n="clearCover">清除</button>
+                  </div>
                 </div>
-                <div id="track-relpath" class="relpath-text muted"></div>
-                <div id="track-tech-info" class="tech-info muted"></div>
-                <div class="editor-toolbar header-actions-row">
-                  <button id="btn-parse-filename" class="btn btn-xs btn-secondary" data-i18n="parseFilename">从文件名提取</button>
-                  <button id="btn-quick-search" class="btn btn-xs btn-accent" data-i18n="onlineSearch">联网搜索</button>
-                  <a id="btn-download-track" class="btn btn-xs btn-secondary" download data-i18n="downloadOrig">下载原文件</a>
-                  <label class="checkbox-inline">
+
+                <div class="header-actions-grid">
+                  <button id="btn-parse-filename" class="btn header-grid-btn btn-secondary" data-i18n="parseFilename">从文件名提取</button>
+                  <label class="btn header-grid-btn btn-secondary header-grid-check">
                     <input type="checkbox" id="chk-auto-search" checked />
                     <span data-i18n="autoSearch">切歌自动搜索</span>
                   </label>
+                  <button id="btn-quick-search" class="btn header-grid-btn btn-accent" data-i18n="onlineSearch">联网搜索</button>
+                  <a id="btn-download-track" class="btn header-grid-btn btn-secondary" download data-i18n="downloadOrig">下载原文件</a>
                 </div>
               </div>
-            </div>
 
-            <div class="form-grid">
-              <label>
-                <span data-i18n="fieldTitle">歌名 (Title)</span>
-                <input type="text" id="field-title" data-i18n-ph="fieldTitlePh" placeholder="歌曲标题" />
-              </label>
-              <label>
-                <span data-i18n="fieldArtist">歌手 (Artist)</span>
-                <input type="text" id="field-artist" data-i18n-ph="fieldArtistPh" placeholder="演唱者 / 艺术家" />
-              </label>
-              <label>
-                <span data-i18n="fieldAlbum">专辑 (Album)</span>
-                <input type="text" id="field-album" data-i18n-ph="fieldAlbumPh" placeholder="所属专辑" />
-              </label>
-              <label>
-                <span data-i18n="fieldAlbumArtist">专辑歌手 (Album Artist)</span>
-                <input type="text" id="field-album-artist" data-i18n-ph="fieldAlbumArtistPh" placeholder="专辑艺术家" />
-              </label>
-              <div class="form-row-3">
+              <div class="form-grid">
                 <label>
-                  <span data-i18n="fieldTrack">音轨号</span>
-                  <input type="text" id="field-track" data-i18n-ph="fieldTrackPh" placeholder="如 1 或 1/12" />
+                  <span data-i18n="fieldTitle">歌名 (Title)</span>
+                  <input type="text" id="field-title" data-i18n-ph="fieldTitlePh" placeholder="歌曲标题" />
                 </label>
                 <label>
-                  <span data-i18n="fieldYear">年份</span>
-                  <input type="text" id="field-year" data-i18n-ph="fieldYearPh" placeholder="如 2024" />
+                  <span data-i18n="fieldArtist">歌手 (Artist)</span>
+                  <input type="text" id="field-artist" data-i18n-ph="fieldArtistPh" placeholder="演唱者 / 艺术家" />
                 </label>
                 <label>
-                  <span data-i18n="fieldGenre">流派</span>
-                  <input type="text" id="field-genre" data-i18n-ph="fieldGenrePh" placeholder="如 Pop" />
+                  <span data-i18n="fieldAlbum">专辑 (Album)</span>
+                  <input type="text" id="field-album" data-i18n-ph="fieldAlbumPh" placeholder="所属专辑" />
                 </label>
-              </div>
-            </div>
-
-            <div class="lyrics-section">
-              <div class="lyrics-header">
-                <span data-i18n="lyricsLabel">内嵌歌词 (Lyrics / LRC)</span>
-                <div class="lyrics-header-actions">
-                  <label class="btn btn-xs btn-secondary">
-                    <span data-i18n="importLyrics">导入歌词</span>
-                    <input type="file" id="lyrics-file-input" accept=".lrc,.txt,text/plain" hidden />
+                <label>
+                  <span data-i18n="fieldAlbumArtist">专辑歌手 (Album Artist)</span>
+                  <input type="text" id="field-album-artist" data-i18n-ph="fieldAlbumArtistPh" placeholder="专辑艺术家" />
+                </label>
+                <div class="form-row-3">
+                  <label>
+                    <span data-i18n="fieldTrack">音轨号</span>
+                    <input type="text" id="field-track" data-i18n-ph="fieldTrackPh" placeholder="如 1 或 1/12" />
                   </label>
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="chk-export-lrc" />
-                    <span data-i18n="exportLrc">保存时同时导出同名 .lrc 文件</span>
+                  <label>
+                    <span data-i18n="fieldYear">年份</span>
+                    <input type="text" id="field-year" data-i18n-ph="fieldYearPh" placeholder="如 2024" />
+                  </label>
+                  <label>
+                    <span data-i18n="fieldGenre">流派</span>
+                    <input type="text" id="field-genre" data-i18n-ph="fieldGenrePh" placeholder="如 Pop" />
                   </label>
                 </div>
               </div>
-              <div class="lyrics-box">
-                <textarea id="field-lyrics" data-i18n-ph="lyricsPlaceholder" placeholder="暂无歌词，可在右侧「歌词」候选中一键填入、点击上方「导入歌词」，或手动粘贴..."></textarea>
-                <div id="lyrics-resize-handle" class="lyrics-resize-handle">
-                  <span class="lyrics-grip"></span>
+
+              <div class="lyrics-section">
+                <div class="lyrics-header">
+                  <span data-i18n="lyricsLabel">内嵌歌词 (Lyrics / LRC)</span>
+                  <div class="lyrics-header-actions">
+                    <label class="btn btn-xs btn-secondary">
+                      <span data-i18n="importLyrics">导入歌词</span>
+                      <input type="file" id="lyrics-file-input" accept=".lrc,.txt,text/plain" hidden />
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="chk-export-lrc" />
+                      <span data-i18n="exportLrc">保存时同时导出同名 .lrc 文件</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="lyrics-box">
+                  <textarea id="field-lyrics" data-i18n-ph="lyricsPlaceholder" placeholder="暂无歌词，可在右侧「歌词」候选中一键填入、点击上方「导入歌词」，或手动粘贴..."></textarea>
+                  <div id="lyrics-resize-handle" class="lyrics-resize-handle">
+                    <span class="lyrics-grip"></span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <!-- Pinned Action Bar (Above Bottom Lyrics Player) -->
-          <div class="editor-footer">
-            <span id="save-status" class="muted small"></span>
-            <div class="footer-btns">
-              <button id="btn-reload-track" class="btn btn-secondary" data-i18n="resetChanges">重置修改</button>
-              <button id="btn-export-track" class="btn btn-secondary" data-i18n="exportDownload" data-i18n-title="exportDownloadTip">仅下载修改版</button>
-              <button id="btn-save-track" class="btn btn-primary" data-i18n="saveToServer">保存写入原文件</button>
-            </div>
-          </div>
-
-          <!-- Fixed Bottom Real-Time Synced Lyrics Verification Player -->
-          <div class="synced-player-dock">
-            <div id="live-lyrics-stage" class="live-lyrics-stage">
-              <div id="live-lyrics-scroll" class="live-lyrics-scroll">
-                <div class="live-lyric-empty muted small" data-i18n="liveLyricsEmpty">播放歌曲后将在此实时滚动显示当前歌词，点击任意歌词行可跳转校对时间轴</div>
+            <!-- Pinned Action Bar inside Top Editor Card -->
+            <div class="editor-footer">
+              <span id="save-status" class="muted small"></span>
+              <div class="footer-btns">
+                <button id="btn-reload-track" class="btn btn-secondary" data-i18n="resetChanges">重置修改</button>
+                <button id="btn-export-track" class="btn btn-secondary" data-i18n="exportDownload" data-i18n-title="exportDownloadTip">仅下载修改版</button>
+                <button id="btn-save-track" class="btn btn-primary" data-i18n="saveToServer">保存写入原文件</button>
               </div>
             </div>
-            <div class="dock-player-row">
-              <audio id="audio-player" preload="metadata"></audio>
-              <div class="custom-player">
-                <button id="btn-audio-play" type="button" class="btn btn-xs btn-primary player-play-btn" data-i18n="audioPlay">播放</button>
-                <span id="audio-time-cur" class="player-time">00:00</span>
-                <input id="audio-seek" type="range" class="player-range" min="0" max="1000" value="0" />
-                <span id="audio-time-dur" class="player-time muted">00:00</span>
-                <button id="btn-audio-mute" type="button" class="btn btn-xs btn-ghost player-mute-btn" data-i18n="audioMute">静音</button>
-                <input id="audio-volume" type="range" class="player-vol-range" min="0" max="100" value="85" />
-                <button id="btn-toggle-live-lrc" type="button" class="btn btn-xs btn-ghost" data-i18n="liveLyricsHide">收起歌词</button>
-              </div>
+          </div>
+        </div>
+
+        <!-- Separate Bottom Rounded Card: Real-Time Synced Lyrics Verification Player -->
+        <div id="synced-player-card" class="synced-player-card hidden">
+          <div id="live-lyrics-stage" class="live-lyrics-stage">
+            <div id="live-lyrics-scroll" class="live-lyrics-scroll">
+              <div class="live-lyric-empty muted small" data-i18n="liveLyricsEmpty">播放歌曲后将在此实时滚动显示当前歌词，点击任意歌词行可跳转校对时间轴</div>
+            </div>
+          </div>
+          <div class="dock-player-row">
+            <audio id="audio-player" preload="metadata"></audio>
+            <div class="custom-player">
+              <button id="btn-audio-play" type="button" class="btn btn-xs btn-primary player-play-btn" data-i18n="audioPlay">播放</button>
+              <span id="audio-time-cur" class="player-time">00:00</span>
+              <input id="audio-seek" type="range" class="player-range" min="0" max="1000" value="0" />
+              <span id="audio-time-dur" class="player-time muted">00:00</span>
+              <button id="btn-audio-mute" type="button" class="btn btn-xs btn-ghost player-mute-btn" data-i18n="audioMute">静音</button>
+              <input id="audio-volume" type="range" class="player-vol-range" min="0" max="100" value="85" />
+              <button id="btn-toggle-live-lrc" type="button" class="btn btn-xs btn-ghost" data-i18n="liveLyricsHide">收起歌词</button>
             </div>
           </div>
         </div>
@@ -337,7 +340,7 @@
       <div class="batch-config-bar">
         <div class="batch-options-row">
           <label class="checkbox-inline">
-            <input type="checkbox" id="batch-overwrite" />
+            <input type="checkbox" id="batch-overwrite" checked />
             <span data-i18n="batchOverwrite">覆盖已有标签与封面（不勾选则仅补全空白字段）</span>
           </label>
           <label class="checkbox-inline">
