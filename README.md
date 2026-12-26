@@ -103,8 +103,8 @@ services:
 ### 方式三：本地打包 `.tar` 离线导入 1Panel
 
 ```bash
-docker build --platform linux/amd64 -t music-tag-studio:latest .
-docker save -o music-tag-studio.tar music-tag-studio:latest
+docker pull --platform linux/amd64 ghcr.io/cg-bai/music-tag-studio:latest
+docker save -o music-tag-studio.tar ghcr.io/cg-bai/music-tag-studio:latest
 ```
 在 **1Panel → 容器 → 镜像 → 导入镜像** 上传 `music-tag-studio.tar`，再通过编排以 `image: music-tag-studio:latest` 启动即可。
 
