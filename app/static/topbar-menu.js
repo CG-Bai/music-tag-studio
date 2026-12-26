@@ -169,13 +169,88 @@
       document.getElementById("update-modal").classList.add("hidden");
     }
 
+    function parseSemver(ver) {
+      const nums = String(ver || "")
+        .replace(/^[vV]/, "")
+        .match(/\d+/g);
+      return nums ? nums.slice(0, 4).map(Number) : [0];
+    }
+
+    function isNewerVersion(latest, current) {
+      const a = parseSemver(latest);
+      const b = parseSemver(current);
+      const len = Math.max(a.length, b.length);
+      for (let i = 0; i < len; i++) {
+        const av = a[i] || 0;
+        const bv = b[i] || 0;
+        if (av > bv) return true;
+        if (av < bv) return false;
+      }
+      return false;
+    }
+
+    async function fallbackBrowserGithubCheck(baseInfo) {
+      const repoPath = (baseInfo.repo_url || GITHUB_URL).replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, "");
+      try {
+        const relResp = await fetch(`https://api.github.com/repos/${repoPath}/releases/latest`, {
+          headers: { Accept: "application/vnd.github+json" },
+        });
+        if (relResp.ok) {
+          const rel = await relResp.json();
+          const tag = String(rel.tag_name || "").trim();
+          const latest = tag.replace(/^[vV]/, "");
+          if (latest) {
+            return {
+              ...baseInfo,
+              latest_version: latest,
+              has_update: isNewerVersion(latest, baseInfo.current_version),
+              release_name: rel.name || tag,
+              release_notes: String(rel.body || "").trim(),
+              release_url: rel.html_url || `${GITHUB_URL}/releases`,
+              checked: true,
+            };
+          }
+        }
+        const tagResp = await fetch(`https://api.github.com/repos/${repoPath}/tags?per_page=5`, {
+          headers: { Accept: "application/vnd.github+json" },
+        });
+        if (tagResp.ok) {
+          const tags = await tagResp.json();
+          if (Array.isArray(tags) && tags.length) {
+            let best = "";
+            for (const item of tags) {
+              const name = String(item.name || "").trim();
+              if (name && (!best || isNewerVersion(name, best))) best = name;
+            }
+            const latest = best.replace(/^[vV]/, "");
+            if (latest) {
+              return {
+                ...baseInfo,
+                latest_version: latest,
+                has_update: isNewerVersion(latest, baseInfo.current_version),
+                release_name: best,
+                release_url: `${GITHUB_URL}/releases/tag/${best}`,
+                checked: true,
+              };
+            }
+          }
+          return { ...baseInfo, checked: true };
+        }
+      } catch (_) {}
+      return baseInfo;
+    }
+
     async function checkForUpdates({ manual = false } = {}) {
       try {
         const resp = await fetch(`/api/system/update-check${manual ? "?force=true" : ""}`, {
           credentials: "same-origin",
         });
         if (!resp.ok) return;
-        const info = await resp.json();
+        let info = await resp.json();
+        // If Linux server couldn't reach GitHub, automatically fall back to browser-side CORS check
+        if (!info.checked) {
+          info = await fallbackBrowserGithubCheck(info);
+        }
         latestUpdateInfo = info;
 
         const dot = mount.querySelector("#menu-update-dot");

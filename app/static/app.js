@@ -256,8 +256,6 @@
 
     const lyricsArea = $("#field-lyrics");
     const lyricsHandle = $("#lyrics-resize-handle");
-    const savedLrcH = Number(localStorage.getItem("mts_lyrics_h"));
-    if (savedLrcH >= 110 && savedLrcH <= 680) lyricsArea.style.height = `${savedLrcH}px`;
 
     lyricsHandle.addEventListener("mousedown", (e) => {
       e.preventDefault();
@@ -267,14 +265,53 @@
       document.body.classList.add("is-resizing");
 
       function onMove(ev) {
-        const nextH = Math.max(110, Math.min(680, Math.round(startH + (ev.clientY - startY))));
+        const nextH = Math.max(110, Math.min(760, Math.round(startH + (ev.clientY - startY))));
+        lyricsArea.style.flex = "0 0 auto";
         lyricsArea.style.height = `${nextH}px`;
       }
 
       function onUp() {
         lyricsHandle.classList.remove("active");
         document.body.classList.remove("is-resizing");
-        localStorage.setItem("mts_lyrics_h", String(Math.round(lyricsArea.getBoundingClientRect().height)));
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      }
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+
+    // Middle vertical splitter between Top Editor Card and Bottom Synced Lyrics Player Card
+    const midResizer = $("#resizer-middle-v");
+    const stageEl = $("#live-lyrics-stage");
+    const savedStageH = Number(localStorage.getItem("mts_live_stage_h"));
+    if (savedStageH >= 56 && savedStageH <= 420) {
+      stageEl.style.height = `${savedStageH}px`;
+    }
+
+    midResizer.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      if (liveLrcHidden) {
+        liveLrcHidden = false;
+        localStorage.setItem("mts_live_lrc_hidden", "0");
+        syncLiveLyricsToggleUI();
+      }
+      const startY = e.clientY;
+      const startH = stageEl.getBoundingClientRect().height;
+      midResizer.classList.add("active");
+      document.body.classList.add("is-resizing");
+
+      function onMove(ev) {
+        // Dragging splitter UP increases bottom player lyrics height; dragging DOWN decreases it
+        const nextH = Math.max(56, Math.min(420, Math.round(startH + (startY - ev.clientY))));
+        stageEl.style.height = `${nextH}px`;
+      }
+
+      function onUp() {
+        midResizer.classList.remove("active");
+        document.body.classList.remove("is-resizing");
+        localStorage.setItem("mts_live_stage_h", String(Math.round(stageEl.getBoundingClientRect().height)));
+        updateActiveLiveLyric(audioEl.currentTime || 0, true);
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
       }
@@ -899,6 +936,7 @@
     if (!track) {
       $("#editor-empty").classList.remove("hidden");
       $("#editor-content").classList.add("hidden");
+      $("#resizer-middle-v").classList.add("hidden");
       $("#synced-player-card").classList.add("hidden");
       $("#audio-player").pause();
       $("#audio-player").removeAttribute("src");
@@ -907,7 +945,11 @@
 
     $("#editor-empty").classList.add("hidden");
     $("#editor-content").classList.remove("hidden");
+    $("#resizer-middle-v").classList.remove("hidden");
     $("#synced-player-card").classList.remove("hidden");
+    // Reset lyrics textarea flex fill so there is never an empty gap on track open
+    $("#field-lyrics").style.flex = "";
+    $("#field-lyrics").style.height = "";
 
     $("#track-format-badge").textContent = track.format || "";
     $("#track-filename").textContent = track.filename || track.name || "";
