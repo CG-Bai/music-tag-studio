@@ -161,36 +161,50 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Theme & Language Switching
+  // Topbar Merged Menu, Theme & Language Switching
   // ---------------------------------------------------------------------------
+
+  let topbarMenu = null;
 
   function applyTheme(theme) {
     state.theme = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", state.theme);
     localStorage.setItem("mts_theme", state.theme);
-    $("#btn-toggle-theme").textContent = state.theme === "dark" ? t("lightMode") : t("darkMode");
+    if (topbarMenu) topbarMenu.syncLabels();
   }
 
   function refreshLanguageUI() {
     applyStaticI18n();
     document.title = t("appTitle");
-    $("#btn-toggle-theme").textContent = state.theme === "dark" ? t("lightMode") : t("darkMode");
+    if (topbarMenu) topbarMenu.syncLabels();
     updateSortUI();
     syncAudioPlayerUI();
+    refreshLiveLyricsFromEditor();
     updateGreeting();
     renderBreadcrumb();
     renderLeftPane();
     renderSourceDropdown();
     renderSearchResults(state.lastSearchResults);
+    if (!$("#batch-modal").classList.contains("hidden")) {
+      renderBatchStudio();
+    }
   }
 
-  $("#btn-toggle-theme").addEventListener("click", () => {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
-  });
-
-  $("#btn-toggle-lang").addEventListener("click", () => {
-    setLang(getLang() === "zh" ? "en" : "zh");
-    refreshLanguageUI();
+  topbarMenu = window.MTS_TOPBAR.initTopbarMenu({
+    containerSelector: "#topbar-menu-mount",
+    currentPage: "workspace",
+    getTheme: () => state.theme,
+    onToggleTheme: () => applyTheme(state.theme === "dark" ? "light" : "dark"),
+    onToggleLang: () => {
+      setLang(getLang() === "zh" ? "en" : "zh");
+      refreshLanguageUI();
+    },
+    onLogout: async () => {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+      state.authenticated = false;
+      showLogin();
+    },
+    onToast: toast,
   });
 
   // ---------------------------------------------------------------------------
@@ -308,7 +322,7 @@
     state.spotifyConfigured = Boolean(info.spotify_configured);
     updateGreeting();
     renderSourceDropdown();
-    $("#btn-logout").classList.toggle("hidden", !state.authEnabled);
+    if (topbarMenu) topbarMenu.setAuthVisible(state.authEnabled);
     if (state.authEnabled && (state.needsSetup || !state.authenticated)) {
       showLogin();
     } else {
@@ -318,6 +332,7 @@
         loadServerDirectory(initialDir, { pushUrl: false }),
         refreshTempCount(),
       ]);
+      if (topbarMenu) topbarMenu.checkForUpdates();
     }
   }
 
@@ -374,12 +389,6 @@
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
     }
-  });
-
-  $("#btn-logout").addEventListener("click", async () => {
-    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
-    state.authenticated = false;
-    showLogin();
   });
 
   $("#brand-home-link").addEventListener("click", (e) => {
@@ -937,6 +946,7 @@
     $("#field-genre").value = track.genre || "";
     $("#field-lyrics").value = track.lyrics || "";
     $("#save-status").textContent = track.has_lrc_file ? t("lrcExistsHint") : "";
+    refreshLiveLyricsFromEditor();
   }
 
   function updateCoverPreview(src) {
@@ -1006,6 +1016,7 @@
         text = new TextDecoder("gb18030").decode(buf);
       }
       $("#field-lyrics").value = text.replace(/\r\n/g, "\n").trim();
+      refreshLiveLyricsFromEditor();
       $("#save-status").textContent = `${t("toastLoadedLrc")}${file.name}`;
       toast(`${t("toastLoadedLrc")}${file.name}`);
     } catch (err) {
@@ -1444,6 +1455,7 @@
       }
       if (m.lyrics) {
         $("#field-lyrics").value = m.lyrics;
+        refreshLiveLyricsFromEditor();
       }
       $("#save-status").textContent = t("pendingMetaHint");
       toast(
@@ -1496,6 +1508,7 @@
       const l = (state.lastSearchResults.lyrics || [])[idx];
       if (!l) return;
       $("#field-lyrics").value = l.lyrics;
+      refreshLiveLyricsFromEditor();
       $("#save-status").textContent = t("pendingLrcHint");
       toast(t("applyLyrics"));
     }
@@ -1590,10 +1603,12 @@
   });
 
   // ---------------------------------------------------------------------------
-  // Batch Scrape Preview -> Review & Remove -> Confirmed Save Modal
+  // 2-Pane Batch Scrape Studio (Left Track List + Right Before/After & Candidate Switcher)
   // ---------------------------------------------------------------------------
 
-  let batchPreviewItems = []; // Array of preview result objects
+  let batchPreviewItems = [];
+  let batchActiveIdx = -1;
+  let batchCandTab = "combined"; // "combined" | "metadata" | "covers" | "lyrics"
 
   function getBatchTargets() {
     if (state.selectedPaths.size > 0) return Array.from(state.selectedPaths);
@@ -1604,8 +1619,65 @@
     return batchPreviewItems.filter((item) => item.ok && item.has_changes && !item._saved);
   }
 
-  function renderBatchPreviewList() {
-    const listEl = $("#batch-preview-list");
+  function recomputeBatchItemChanges(item) {
+    const cur = item.current || {};
+    const prop = item.proposed || {};
+    const changed = [];
+    for (const f of ["title", "artist", "album", "album_artist", "track", "year", "genre"]) {
+      const nv = prop[f] !== undefined ? String(prop[f]).trim() : "";
+      if (nv && nv !== String(cur[f] || "").trim()) changed.push(f);
+    }
+    if (prop.lyrics && String(prop.lyrics).trim() !== String(cur.lyrics || "").trim()) {
+      changed.push("lyrics");
+    }
+    if (prop.cover_url) changed.push("cover");
+    item.changed_fields = changed;
+    item.has_changes = changed.length > 0;
+  }
+
+  function applyCandidateToBatchItem(item, cand, mode) {
+    const cur = item.current || {};
+    const overwrite = $("#batch-overwrite").checked;
+    const scrapeCover = $("#batch-cover").checked;
+    const scrapeLyrics = $("#batch-lyrics").checked;
+    if (!item.proposed) item.proposed = {};
+
+    if (mode === "combined" || mode === "metadata") {
+      for (const f of ["title", "artist", "album", "album_artist", "track", "year", "genre"]) {
+        const val = String(cand[f] || "").trim();
+        if (val && (overwrite || !cur[f])) {
+          item.proposed[f] = val;
+        } else if (overwrite) {
+          delete item.proposed[f];
+        }
+      }
+      item.source = cand.source || item.source || "";
+      item.ok = true;
+    }
+
+    if (mode === "combined") {
+      if (scrapeCover && cand.cover_url && (overwrite || !cur.has_cover)) {
+        item.proposed.cover_url = cand.cover_url;
+        item.cover_thumb = cand.cover_thumb || cand.cover_url;
+      }
+      if (scrapeLyrics && cand.lyrics && (overwrite || !cur.lyrics)) {
+        item.proposed.lyrics = cand.lyrics;
+      }
+    } else if (mode === "cover") {
+      item.proposed.cover_url = cand.url;
+      item.cover_thumb = cand.thumb || cand.url;
+      item.ok = true;
+    } else if (mode === "lyrics") {
+      item.proposed.lyrics = cand.lyrics;
+      item.ok = true;
+    }
+
+    recomputeBatchItemChanges(item);
+  }
+
+  function renderBatchStudio() {
+    const sidebarEl = $("#batch-sidebar");
+    const detailEl = $("#batch-detail-pane");
     const readyCount = getReadyBatchItems().length;
     const savedCount = batchPreviewItems.filter((item) => item._saved).length;
     const hasInvalid = batchPreviewItems.some((item) => !item.ok || !item.has_changes);
@@ -1623,9 +1695,61 @@
       : "";
 
     if (!batchPreviewItems.length) {
-      listEl.innerHTML = `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("batchEmptyPreview"))}</p></div>`;
+      batchActiveIdx = -1;
+      sidebarEl.innerHTML = `<div class="empty-state small-empty"><p class="muted small">${escapeHtml(t("batchEmptySidebar"))}</p></div>`;
+      detailEl.innerHTML = `<div class="empty-state full"><p class="muted">${escapeHtml(t("batchEmptyPreview"))}</p></div>`;
       return;
     }
+
+    if (batchActiveIdx < 0 || batchActiveIdx >= batchPreviewItems.length) {
+      batchActiveIdx = 0;
+    }
+
+    // 1. Render Left Track List
+    sidebarEl.innerHTML = batchPreviewItems
+      .map((item, idx) => {
+        const active = idx === batchActiveIdx ? "active" : "";
+        const statusClass = item._saved
+          ? "ok"
+          : !item.ok
+          ? "err"
+          : item.has_changes
+          ? "warn"
+          : "";
+        const statusText = item._saved
+          ? t("batchStatusSaved")
+          : !item.ok
+          ? t("batchStatusFailed")
+          : item.has_changes
+          ? t("batchStatusReady")
+          : t("batchStatusNoChange");
+        return `
+          <div class="batch-nav-item ${active}" data-batch-select="${idx}">
+            <div class="batch-nav-body">
+              <div class="batch-nav-name" title="${escapeHtml(item.filename || item.path)}">${escapeHtml(item.filename || item.path)}</div>
+              <div class="batch-nav-meta">
+                ${item.source ? `<span class="mini-tag">${escapeHtml(item.source)}</span>` : ""}
+                <span class="mini-tag ${statusClass}">${escapeHtml(statusText)}</span>
+              </div>
+            </div>
+            ${
+              item._saved
+                ? ""
+                : `<button type="button" class="btn btn-xs btn-ghost danger-text" data-batch-remove="${idx}">${escapeHtml(t("batchRemoveItem"))}</button>`
+            }
+          </div>
+        `;
+      })
+      .join("");
+
+    // 2. Render Right Detail Pane (Before/After + Candidate Switcher)
+    const item = batchPreviewItems[batchActiveIdx];
+    const cur = item.current || {};
+    const prop = item.proposed || {};
+    const cands = item.candidates || { combined: [], covers: [], lyrics: [] };
+    const combinedList = cands.combined || [];
+    const coverList = cands.covers || [];
+    const lyricList = cands.lyrics || [];
 
     const fieldLabels =
       getLang() === "en"
@@ -1646,174 +1770,375 @@
             ["genre", "流派"],
           ];
 
-    listEl.innerHTML = batchPreviewItems
-      .map((item, idx) => {
-        const cur = item.current || {};
-        const prop = item.proposed || {};
-        const statusClass = item._saved
-          ? "ok"
-          : !item.ok
-          ? "err"
-          : item.has_changes
-          ? "warn"
-          : "";
-        const statusText = item._saved
-          ? t("batchStatusSaved")
-          : !item.ok
-          ? t("batchStatusFailed")
-          : item.has_changes
-          ? t("batchStatusReady")
-          : t("batchStatusNoChange");
+    const origCoverHtml = cur.has_cover
+      ? `<img src="/api/tracks/cover?path=${encodeURIComponent(item.path)}&m=${cur.mtime || 0}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noCover"))}'" />`
+      : escapeHtml(t("noCover"));
 
-        const origCoverHtml = cur.has_cover
-          ? `<img src="/api/tracks/cover?path=${encodeURIComponent(item.path)}&m=${cur.mtime || 0}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noCover"))}'" />`
-          : escapeHtml(t("noCover"));
+    const afterCoverHtml = item.cover_thumb
+      ? `<img src="/api/proxy/image?url=${encodeURIComponent(item.cover_thumb)}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noImg"))}'" />`
+      : origCoverHtml;
 
-        const afterCoverHtml = item.cover_thumb
-          ? `<img src="/api/proxy/image?url=${encodeURIComponent(item.cover_thumb)}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noImg"))}'" />`
-          : origCoverHtml;
-
-        const beforeRows = fieldLabels
-          .map(([key, label]) => {
-            const oldVal = String(cur[key] || "").trim();
-            return `
-              <div class="batch-diff-row" title="${escapeHtml(oldVal || "-")}">
-                <span class="batch-diff-key">${escapeHtml(label)}</span>
-                <span class="batch-diff-val ${oldVal ? "" : "empty-val"}">${escapeHtml(oldVal || "-")}</span>
-              </div>
-            `;
-          })
-          .join("");
-
-        const afterRows = item.ok
-          ? fieldLabels
-              .map(([key, label]) => {
-                const oldVal = String(cur[key] || "").trim();
-                const hasNew = prop[key] !== undefined && String(prop[key]).trim() !== "";
-                const finalVal = hasNew ? String(prop[key]).trim() : oldVal;
-                const changed = Boolean(hasNew && finalVal !== oldVal);
-                return `
-                  <div class="batch-diff-row" title="${escapeHtml(finalVal || "-")}">
-                    <span class="batch-diff-key">${escapeHtml(label)}</span>
-                    <span class="batch-diff-val ${changed ? "changed" : finalVal ? "" : "empty-val"}">${escapeHtml(finalVal || "-")}</span>
-                  </div>
-                `;
-              })
-              .join("")
-          : `<div class="muted small">${escapeHtml(item.message || "")}</div>`;
-
-        const origLyrics = String(cur.lyrics || "").trim();
-        const newLyrics = String(prop.lyrics || "").trim();
-        const afterLyrics = newLyrics || origLyrics;
-        const lyricsChanged = Boolean(newLyrics && newLyrics !== origLyrics);
-
+    const beforeRows = fieldLabels
+      .map(([key, label]) => {
+        const oldVal = String(cur[key] || "").trim();
         return `
-          <div class="batch-item-card ${item._saved ? "saved" : !item.ok ? "failed" : ""}" data-batch-idx="${idx}">
-            <div class="batch-card-topbar">
-              <div class="batch-item-head">
-                <span class="batch-item-filename">${escapeHtml(item.filename || item.path)}</span>
-                ${item.source ? `<span class="mini-tag">${escapeHtml(item.source)}</span>` : ""}
-                <span class="mini-tag ${statusClass}">${escapeHtml(statusText)}</span>
-                ${prop.cover_url ? `<span class="mini-tag ok">${escapeHtml(t("batchCoverUpdated"))}</span>` : ""}
-                ${lyricsChanged ? `<span class="mini-tag ok">${escapeHtml(t("batchLyricsUpdated"))}</span>` : ""}
-              </div>
-              <div>
-                ${
-                  item._saved
-                    ? ""
-                    : `<button type="button" class="btn btn-xs btn-ghost danger-text" data-batch-remove="${idx}">${escapeHtml(t("batchRemoveItem"))}</button>`
-                }
-              </div>
-            </div>
-
-            <div class="batch-compare-grid">
-              <!-- Left: Before (Original) -->
-              <div class="batch-compare-col before">
-                <div class="batch-col-title">
-                  <span>${escapeHtml(t("batchBeforeTitle"))}</span>
-                  <span class="mini-tag ${cur.has_cover ? "ok" : "warn"}">${escapeHtml(cur.has_cover ? t("hasCover") : t("noCoverBadge"))}</span>
-                </div>
-                <div class="batch-col-top">
-                  <div class="batch-cover-thumb">${origCoverHtml}</div>
-                  <div class="batch-meta-list">${beforeRows}</div>
-                </div>
-                <div class="batch-lrc-box">
-                  <pre class="batch-lrc-pre ${origLyrics ? "" : "empty-lrc"}">${escapeHtml(origLyrics || t("batchNoLyricsOrig"))}</pre>
-                  <div class="batch-lrc-resize-handle"><span class="lyrics-grip"></span></div>
-                </div>
-              </div>
-
-              <!-- Right: After (Scraped Result) -->
-              <div class="batch-compare-col after">
-                <div class="batch-col-title">
-                  <span>${escapeHtml(t("batchAfterTitle"))}</span>
-                  <span class="mini-tag ${prop.cover_url ? "ok" : ""}">${escapeHtml(prop.cover_url ? t("batchCoverUpdated") : t("batchCoverKeep"))}</span>
-                </div>
-                <div class="batch-col-top">
-                  <div class="batch-cover-thumb">${afterCoverHtml}</div>
-                  <div class="batch-meta-list">${afterRows}</div>
-                </div>
-                <div class="batch-lrc-box">
-                  <pre class="batch-lrc-pre ${afterLyrics ? "" : "empty-lrc"}">${escapeHtml(afterLyrics || t("batchNoLyricsOrig"))}</pre>
-                  <div class="batch-lrc-resize-handle"><span class="lyrics-grip"></span></div>
-                </div>
-              </div>
-            </div>
+          <div class="batch-diff-row" title="${escapeHtml(oldVal || "-")}">
+            <span class="batch-diff-key">${escapeHtml(label)}</span>
+            <span class="batch-diff-val ${oldVal ? "" : "empty-val"}">${escapeHtml(oldVal || "-")}</span>
           </div>
         `;
       })
       .join("");
+
+    const afterRows = item.ok
+      ? fieldLabels
+          .map(([key, label]) => {
+            const oldVal = String(cur[key] || "").trim();
+            const hasNew = prop[key] !== undefined && String(prop[key]).trim() !== "";
+            const finalVal = hasNew ? String(prop[key]).trim() : oldVal;
+            const changed = Boolean(hasNew && finalVal !== oldVal);
+            return `
+              <div class="batch-diff-row" title="${escapeHtml(finalVal || "-")}">
+                <span class="batch-diff-key">${escapeHtml(label)}</span>
+                <span class="batch-diff-val ${changed ? "changed" : finalVal ? "" : "empty-val"}">${escapeHtml(finalVal || "-")}</span>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="muted small">${escapeHtml(item.message || "")}</div>`;
+
+    const origLyrics = String(cur.lyrics || "").trim();
+    const newLyrics = String(prop.lyrics || "").trim();
+    const afterLyrics = newLyrics || origLyrics;
+    const lyricsChanged = Boolean(newLyrics && newLyrics !== origLyrics);
+
+    // Candidate Switcher content
+    let candContentHtml = "";
+    if (batchCandTab === "combined") {
+      candContentHtml = combinedList.length
+        ? `<div class="batch-cand-list">${combinedList
+            .map((m, ci) => {
+              const selected = item.selected_cand_idx === ci;
+              const thumb = m.cover_thumb
+                ? `<img src="/api/proxy/image?url=${encodeURIComponent(m.cover_thumb)}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noImg"))}'" />`
+                : escapeHtml(t("noImg"));
+              const sub = [m.artist, m.album, m.year, formatDuration(m.duration)].filter(Boolean).join(" · ");
+              const lrcBadge = m.lyrics
+                ? `<span class="mini-tag ok">${escapeHtml(m.lyrics_synced ? t("withSyncedLrc") : t("withPlainLrc"))}</span>`
+                : `<span class="mini-tag warn">${escapeHtml(t("withoutLrc"))}</span>`;
+              return `
+                <div class="batch-cand-card ${selected ? "selected" : ""}">
+                  <div class="cand-thumb-wrap">${thumb}</div>
+                  <div class="cand-body">
+                    <div class="cand-title">${escapeHtml(m.title)}</div>
+                    <div class="cand-meta">
+                      <span class="mini-tag">${escapeHtml(m.source)}</span>
+                      ${lrcBadge}
+                      <span>${escapeHtml(sub)}</span>
+                    </div>
+                    <div class="cand-actions">
+                      <button type="button" class="btn btn-xs ${selected ? "btn-accent" : "btn-primary"}" data-batch-use-combined="${ci}">${escapeHtml(selected ? t("batchSelectedCand") : t("batchUseCand"))}</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}</div>`
+        : `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("noMetaFound"))}</p></div>`;
+    } else if (batchCandTab === "metadata") {
+      candContentHtml = combinedList.length
+        ? `<div class="batch-cand-list">${combinedList
+            .map((m, ci) => {
+              const thumb = m.cover_thumb
+                ? `<img src="/api/proxy/image?url=${encodeURIComponent(m.cover_thumb)}" loading="lazy" alt="" onerror="this.parentElement.textContent='${escapeHtml(t("noImg"))}'" />`
+                : escapeHtml(t("noImg"));
+              const sub = [m.artist, m.album, m.year, formatDuration(m.duration)].filter(Boolean).join(" · ");
+              return `
+                <div class="batch-cand-card">
+                  <div class="cand-thumb-wrap">${thumb}</div>
+                  <div class="cand-body">
+                    <div class="cand-title">${escapeHtml(m.title)}</div>
+                    <div class="cand-meta">
+                      <span class="mini-tag">${escapeHtml(m.source)}</span>
+                      <span>${escapeHtml(sub)}</span>
+                    </div>
+                    <div class="cand-actions">
+                      <button type="button" class="btn btn-xs btn-primary" data-batch-use-meta="${ci}">${escapeHtml(t("applyMetaOnly"))}</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}</div>`
+        : `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("noMetaFound"))}</p></div>`;
+    } else if (batchCandTab === "covers") {
+      candContentHtml = coverList.length
+        ? `<div class="cover-grid">${coverList
+            .map(
+              (c, ci) => `
+            <div class="cover-tile" data-batch-use-cover="${ci}">
+              <img src="/api/proxy/image?url=${encodeURIComponent(c.thumb)}" loading="lazy" alt="" onerror="this.closest('.cover-tile').remove()" />
+              <div class="cover-tile-info">
+                <div class="label">${escapeHtml(c.label || "")}</div>
+                <div class="muted">${escapeHtml(c.source)}</div>
+              </div>
+            </div>
+          `
+            )
+            .join("")}</div>`
+        : `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("noCoverFound"))}</p></div>`;
+    } else if (batchCandTab === "lyrics") {
+      candContentHtml = lyricList.length
+        ? `<div class="batch-cand-list lrc-mode">${lyricList
+            .map(
+              (l, ci) => `
+            <div class="batch-cand-card">
+              <div class="cand-body">
+                <div class="cand-title">${escapeHtml(l.title || "")}</div>
+                <div class="cand-meta">
+                  <span class="mini-tag">${escapeHtml(l.source)}</span>
+                  <span class="mini-tag ${l.synced ? "ok" : ""}">${escapeHtml(l.synced ? t("syncedLrc") : t("plainLyrics"))}</span>
+                  <span>${escapeHtml([l.artist, l.album].filter(Boolean).join(" · "))}</span>
+                </div>
+                <div class="lrc-preview-box">
+                  <pre class="lrc-preview">${escapeHtml(l.lyrics)}</pre>
+                  <div class="lrc-card-resize-handle"><span class="lyrics-grip"></span></div>
+                </div>
+                <div class="cand-actions">
+                  <button type="button" class="btn btn-xs btn-primary" data-batch-use-lyrics="${ci}">${escapeHtml(t("applyLyrics"))}</button>
+                </div>
+              </div>
+            </div>
+          `
+            )
+            .join("")}</div>`
+        : `<div class="empty-state small-empty"><p class="muted">${escapeHtml(t("noLyricsFound"))}</p></div>`;
+    }
+
+    detailEl.innerHTML = `
+      <div class="batch-item-card ${item._saved ? "saved" : !item.ok ? "failed" : ""}">
+        <div class="batch-card-topbar">
+          <div class="batch-item-head">
+            <span class="batch-item-filename">${escapeHtml(item.filename || item.path)}</span>
+            ${item.source ? `<span class="mini-tag">${escapeHtml(item.source)}</span>` : ""}
+            ${prop.cover_url ? `<span class="mini-tag ok">${escapeHtml(t("batchCoverUpdated"))}</span>` : ""}
+            ${lyricsChanged ? `<span class="mini-tag ok">${escapeHtml(t("batchLyricsUpdated"))}</span>` : ""}
+          </div>
+          ${
+            item._saved
+              ? ""
+              : `<button type="button" class="btn btn-xs btn-ghost danger-text" data-batch-remove="${batchActiveIdx}">${escapeHtml(t("batchRemoveItem"))}</button>`
+          }
+        </div>
+
+        <div class="batch-compare-grid">
+          <div class="batch-compare-col before">
+            <div class="batch-col-title">
+              <span>${escapeHtml(t("batchBeforeTitle"))}</span>
+              <span class="mini-tag ${cur.has_cover ? "ok" : "warn"}">${escapeHtml(cur.has_cover ? t("hasCover") : t("noCoverBadge"))}</span>
+            </div>
+            <div class="batch-col-top">
+              <div class="batch-cover-thumb">${origCoverHtml}</div>
+              <div class="batch-meta-list">${beforeRows}</div>
+            </div>
+            <div class="batch-lrc-box">
+              <pre class="batch-lrc-pre ${origLyrics ? "" : "empty-lrc"}">${escapeHtml(origLyrics || t("batchNoLyricsOrig"))}</pre>
+              <div class="batch-lrc-resize-handle"><span class="lyrics-grip"></span></div>
+            </div>
+          </div>
+
+          <div class="batch-compare-col after">
+            <div class="batch-col-title">
+              <span>${escapeHtml(t("batchAfterTitle"))}</span>
+              <span class="mini-tag ${prop.cover_url ? "ok" : ""}">${escapeHtml(prop.cover_url ? t("batchCoverUpdated") : t("batchCoverKeep"))}</span>
+            </div>
+            <div class="batch-col-top">
+              <div class="batch-cover-thumb">${afterCoverHtml}</div>
+              <div class="batch-meta-list">${afterRows}</div>
+            </div>
+            <div class="batch-lrc-box">
+              <pre class="batch-lrc-pre ${afterLyrics ? "" : "empty-lrc"}">${escapeHtml(afterLyrics || t("batchNoLyricsOrig"))}</pre>
+              <div class="batch-lrc-resize-handle"><span class="lyrics-grip"></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${
+        item._saved
+          ? ""
+          : `
+        <div class="batch-cand-section">
+          <div class="batch-cand-header">
+            <span class="muted small">${escapeHtml(t("batchCandHeader"))}</span>
+            <div class="batch-cand-tabs">
+              <button type="button" class="batch-cand-tab ${batchCandTab === "combined" ? "active" : ""}" data-batch-tab="combined">${escapeHtml(t("tabCombined"))} (${combinedList.length})</button>
+              <button type="button" class="batch-cand-tab ${batchCandTab === "metadata" ? "active" : ""}" data-batch-tab="metadata">${escapeHtml(t("tabMetadata"))} (${combinedList.length})</button>
+              <button type="button" class="batch-cand-tab ${batchCandTab === "covers" ? "active" : ""}" data-batch-tab="covers">${escapeHtml(t("tabCovers"))} (${coverList.length})</button>
+              <button type="button" class="batch-cand-tab ${batchCandTab === "lyrics" ? "active" : ""}" data-batch-tab="lyrics">${escapeHtml(t("tabLyrics"))} (${lyricList.length})</button>
+            </div>
+          </div>
+          ${candContentHtml}
+        </div>
+      `
+      }
+    `;
   }
 
-  // Delegated vertical resizer for Batch Preview lyrics boxes (syncs Before & After height in same card!)
-  $("#batch-preview-list").addEventListener("mousedown", (e) => {
-    const handle = e.target.closest(".batch-lrc-resize-handle");
-    if (!handle) return;
-    e.preventDefault();
-    const card = handle.closest(".batch-item-card");
-    const pres = card ? Array.from(card.querySelectorAll(".batch-lrc-pre")) : [];
-    if (!pres.length) return;
-    const startY = e.clientY;
-    const startH = pres[0].getBoundingClientRect().height;
-    handle.classList.add("active");
-    document.body.classList.add("is-resizing");
-
-    function onMove(ev) {
-      const nextH = Math.max(68, Math.min(500, Math.round(startH + (ev.clientY - startY))));
-      pres.forEach((el) => {
-        el.style.height = `${nextH}px`;
-      });
+  // Delegated vertical resizers inside Batch Detail Pane (Before/After synced + lyrics candidates)
+  $("#batch-detail-pane").addEventListener("mousedown", (e) => {
+    const syncHandle = e.target.closest(".batch-lrc-resize-handle");
+    if (syncHandle) {
+      e.preventDefault();
+      const card = syncHandle.closest(".batch-item-card");
+      const pres = card ? Array.from(card.querySelectorAll(".batch-lrc-pre")) : [];
+      if (!pres.length) return;
+      const startY = e.clientY;
+      const startH = pres[0].getBoundingClientRect().height;
+      syncHandle.classList.add("active");
+      document.body.classList.add("is-resizing");
+      function onMove(ev) {
+        const nextH = Math.max(68, Math.min(500, Math.round(startH + (ev.clientY - startY))));
+        pres.forEach((el) => {
+          el.style.height = `${nextH}px`;
+        });
+      }
+      function onUp() {
+        syncHandle.classList.remove("active");
+        document.body.classList.remove("is-resizing");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      }
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+      return;
     }
 
-    function onUp() {
-      handle.classList.remove("active");
-      document.body.classList.remove("is-resizing");
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+    const candHandle = e.target.closest(".lrc-card-resize-handle");
+    if (candHandle) {
+      e.preventDefault();
+      const pre = candHandle.closest(".lrc-preview-box")?.querySelector(".lrc-preview");
+      if (!pre) return;
+      const startY = e.clientY;
+      const startH = pre.getBoundingClientRect().height;
+      candHandle.classList.add("active");
+      document.body.classList.add("is-resizing");
+      function onMove(ev) {
+        pre.style.height = `${Math.max(76, Math.min(500, Math.round(startH + (ev.clientY - startY))))}px`;
+      }
+      function onUp() {
+        candHandle.classList.remove("active");
+        document.body.classList.remove("is-resizing");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      }
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
     }
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
   });
 
-  $("#batch-preview-list").addEventListener("click", (e) => {
+  $("#batch-sidebar").addEventListener("click", (e) => {
     const removeBtn = e.target.closest("[data-batch-remove]");
-    if (!removeBtn) return;
-    const idx = Number(removeBtn.getAttribute("data-batch-remove"));
-    if (idx >= 0 && idx < batchPreviewItems.length) {
-      batchPreviewItems.splice(idx, 1);
-      renderBatchPreviewList();
+    if (removeBtn) {
+      e.stopPropagation();
+      const idx = Number(removeBtn.getAttribute("data-batch-remove"));
+      if (idx >= 0 && idx < batchPreviewItems.length) {
+        batchPreviewItems.splice(idx, 1);
+        if (batchActiveIdx >= batchPreviewItems.length) {
+          batchActiveIdx = batchPreviewItems.length - 1;
+        }
+        renderBatchStudio();
+      }
+      return;
+    }
+    const navItem = e.target.closest("[data-batch-select]");
+    if (navItem) {
+      batchActiveIdx = Number(navItem.getAttribute("data-batch-select"));
+      renderBatchStudio();
+    }
+  });
+
+  $("#batch-detail-pane").addEventListener("click", (e) => {
+    const removeBtn = e.target.closest("[data-batch-remove]");
+    if (removeBtn) {
+      const idx = Number(removeBtn.getAttribute("data-batch-remove"));
+      if (idx >= 0 && idx < batchPreviewItems.length) {
+        batchPreviewItems.splice(idx, 1);
+        if (batchActiveIdx >= batchPreviewItems.length) {
+          batchActiveIdx = batchPreviewItems.length - 1;
+        }
+        renderBatchStudio();
+      }
+      return;
+    }
+
+    const tabBtn = e.target.closest("[data-batch-tab]");
+    if (tabBtn) {
+      batchCandTab = tabBtn.getAttribute("data-batch-tab");
+      renderBatchStudio();
+      return;
+    }
+
+    const item = batchPreviewItems[batchActiveIdx];
+    if (!item || item._saved) return;
+    const cands = item.candidates || { combined: [], covers: [], lyrics: [] };
+
+    const useComb = e.target.closest("[data-batch-use-combined]");
+    if (useComb) {
+      const ci = Number(useComb.getAttribute("data-batch-use-combined"));
+      const m = (cands.combined || [])[ci];
+      if (!m) return;
+      item.selected_cand_idx = ci;
+      applyCandidateToBatchItem(item, m, "combined");
+      renderBatchStudio();
+      toast(t("batchSelectedCand"));
+      return;
+    }
+
+    const useMeta = e.target.closest("[data-batch-use-meta]");
+    if (useMeta) {
+      const ci = Number(useMeta.getAttribute("data-batch-use-meta"));
+      const m = (cands.combined || [])[ci];
+      if (!m) return;
+      applyCandidateToBatchItem(item, m, "metadata");
+      renderBatchStudio();
+      toast(t("applyMetaOnly"));
+      return;
+    }
+
+    const useCover = e.target.closest("[data-batch-use-cover]");
+    if (useCover) {
+      const ci = Number(useCover.getAttribute("data-batch-use-cover"));
+      const c = (cands.covers || [])[ci];
+      if (!c) return;
+      applyCandidateToBatchItem(item, c, "cover");
+      renderBatchStudio();
+      toast(t("batchCoverUpdated"));
+      return;
+    }
+
+    const useLyrics = e.target.closest("[data-batch-use-lyrics]");
+    if (useLyrics) {
+      const ci = Number(useLyrics.getAttribute("data-batch-use-lyrics"));
+      const l = (cands.lyrics || [])[ci];
+      if (!l) return;
+      applyCandidateToBatchItem(item, l, "lyrics");
+      renderBatchStudio();
+      toast(t("batchLyricsUpdated"));
     }
   });
 
   $("#btn-batch-prune").addEventListener("click", () => {
     batchPreviewItems = batchPreviewItems.filter((item) => item.ok && item.has_changes);
-    renderBatchPreviewList();
+    batchActiveIdx = batchPreviewItems.length ? 0 : -1;
+    renderBatchStudio();
   });
 
   $("#btn-batch-scrape").addEventListener("click", () => {
     const targets = getBatchTargets();
     batchPreviewItems = [];
+    batchActiveIdx = -1;
+    batchCandTab = "combined";
     $("#batch-target-desc").textContent =
       state.selectedPaths.size > 0
         ? t("batchTargetSelected", { n: targets.length })
@@ -1821,7 +2146,7 @@
     $("#batch-progress-wrap").classList.add("hidden");
     $("#batch-progress-bar").style.width = "0%";
     $("#batch-progress-text").textContent = "";
-    renderBatchPreviewList();
+    renderBatchStudio();
     $("#batch-modal").classList.remove("hidden");
   });
 
@@ -1840,7 +2165,8 @@
     startBtn.disabled = true;
     commitBtn.disabled = true;
     batchPreviewItems = [];
-    renderBatchPreviewList();
+    batchActiveIdx = -1;
+    renderBatchStudio();
 
     $("#batch-progress-wrap").classList.remove("hidden");
     const barEl = $("#batch-progress-bar");
@@ -1871,19 +2197,23 @@
           }),
         });
         const item = res.results && res.results[0];
-        if (item) batchPreviewItems.push(item);
+        if (item) {
+          batchPreviewItems.push(item);
+          if (batchActiveIdx === -1) batchActiveIdx = 0;
+        }
       } catch (err) {
         batchPreviewItems.push({ path: p, filename: p, ok: false, message: err.message });
+        if (batchActiveIdx === -1) batchActiveIdx = 0;
       }
       barEl.style.width = `${Math.round(((i + 1) / targets.length) * 100)}%`;
-      renderBatchPreviewList();
+      renderBatchStudio();
     }
 
     const readyCount = getReadyBatchItems().length;
     txtEl.textContent =
       getLang() === "en"
-        ? `Preview complete: ${readyCount} track(s) ready to save. Remove any incorrect match before saving.`
-        : `刮削预览完成：共 ${readyCount} 首可保存。请核对列表，如有刮错可点击右侧「移除」，确认无误后再点「确认保存」。`;
+        ? `Preview complete: ${readyCount} track(s) ready. Click tracks on the left to review or switch candidates.`
+        : `刮削预览完成：共 ${readyCount} 首可保存。可在左侧点击歌曲逐一核对、在下方切换候选结果或移除错误项，确认无误后再点「确认保存」。`;
     startBtn.disabled = false;
   });
 
@@ -1951,7 +2281,7 @@
         item.message = err.message;
       }
       barEl.style.width = `${Math.round(((i + 1) / toSave.length) * 100)}%`;
-      renderBatchPreviewList();
+      renderBatchStudio();
     }
 
     txtEl.textContent =
@@ -1967,7 +2297,7 @@
   });
 
   // ---------------------------------------------------------------------------
-  // Custom Theme-Aware Audio Player Controls
+  // Bottom Synced Lyrics Verification Player (Real-Time Scroll & Click-to-Seek)
   // ---------------------------------------------------------------------------
 
   const audioEl = $("#audio-player");
@@ -1975,7 +2305,113 @@
   const muteBtn = $("#btn-audio-mute");
   const seekRange = $("#audio-seek");
   const volRange = $("#audio-volume");
+  const liveStageEl = $("#live-lyrics-stage");
+  const liveScrollEl = $("#live-lyrics-scroll");
+  const toggleLiveLrcBtn = $("#btn-toggle-live-lrc");
   let isSeekingAudio = false;
+  let parsedLrcLines = []; // [{ time: seconds, text: string }]
+  let activeLiveLrcIdx = -1;
+  let liveLrcHidden = localStorage.getItem("mts_live_lrc_hidden") === "1";
+
+  function parseLrcLines(rawText) {
+    const text = String(rawText || "").replace(/\r\n/g, "\n").trim();
+    if (!text) return { lines: [], isPlain: false };
+
+    let offsetSec = 0;
+    const offsetMatch = text.match(/\[offset\s*:\s*([+-]?\d+)\s*\]/i);
+    if (offsetMatch) {
+      offsetSec = Number(offsetMatch[1]) / 1000;
+    }
+
+    const tsRegex = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+    const lines = [];
+    for (const rawLine of text.split("\n")) {
+      const timestamps = [];
+      let match;
+      tsRegex.lastIndex = 0;
+      while ((match = tsRegex.exec(rawLine)) !== null) {
+        const mins = Number(match[1]);
+        const secs = Number(match[2]);
+        let frac = 0;
+        if (match[3]) {
+          frac = match[3].length === 3 ? Number(match[3]) / 1000 : Number(match[3]) / 100;
+        }
+        timestamps.push(Math.max(0, mins * 60 + secs + frac - offsetSec));
+      }
+      if (!timestamps.length) continue;
+      // Strip inline word-level timestamps like <00:12.34> or repeated [mm:ss.xx]
+      const cleaned = rawLine
+        .replace(tsRegex, "")
+        .replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, "")
+        .trim();
+      if (!cleaned) continue;
+      for (const ts of timestamps) {
+        lines.push({ time: ts, text: cleaned });
+      }
+    }
+
+    lines.sort((a, b) => a.time - b.time);
+    if (lines.length) return { lines, isPlain: false };
+    return { lines: [], isPlain: true };
+  }
+
+  function refreshLiveLyricsFromEditor() {
+    const raw = $("#field-lyrics").value || "";
+    const parsed = parseLrcLines(raw);
+    parsedLrcLines = parsed.lines;
+    activeLiveLrcIdx = -1;
+
+    if (!raw.trim()) {
+      liveScrollEl.innerHTML = `<div class="live-lyric-empty muted small">${escapeHtml(t("liveLyricsEmpty"))}</div>`;
+      return;
+    }
+    if (parsed.isPlain || !parsedLrcLines.length) {
+      liveScrollEl.innerHTML = `<div class="live-lyric-empty muted small">${escapeHtml(t("liveLyricsPlain"))}</div>`;
+      return;
+    }
+
+    liveScrollEl.innerHTML = parsedLrcLines
+      .map(
+        (line, idx) =>
+          `<div class="live-lyric-line" data-lrc-idx="${idx}" data-lrc-time="${line.time.toFixed(3)}">${escapeHtml(line.text)}</div>`
+      )
+      .join("");
+    updateActiveLiveLyric(audioEl.currentTime || 0, true);
+  }
+
+  function updateActiveLiveLyric(curSec, forceScroll = false) {
+    if (!parsedLrcLines.length) return;
+    let idx = -1;
+    for (let i = 0; i < parsedLrcLines.length; i++) {
+      if (curSec + 0.15 >= parsedLrcLines[i].time) {
+        idx = i;
+      } else {
+        break;
+      }
+    }
+    if (idx === activeLiveLrcIdx && !forceScroll) return;
+
+    const prev = liveScrollEl.querySelector(".live-lyric-line.active");
+    if (prev) prev.classList.remove("active");
+    activeLiveLrcIdx = idx;
+
+    if (idx >= 0) {
+      const curEl = liveScrollEl.querySelector(`.live-lyric-line[data-lrc-idx="${idx}"]`);
+      if (curEl) {
+        curEl.classList.add("active");
+        const targetTop =
+          curEl.offsetTop - liveScrollEl.clientHeight / 2 + curEl.clientHeight / 2;
+        liveScrollEl.scrollTo({ top: Math.max(0, targetTop), behavior: forceScroll ? "auto" : "smooth" });
+      }
+    } else {
+      liveScrollEl.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }
+
+  function syncLiveLyricsToggleUI() {
+    liveStageEl.classList.toggle("hidden", liveLrcHidden);
+    toggleLiveLrcBtn.textContent = liveLrcHidden ? t("liveLyricsShow") : t("liveLyricsHide");
+  }
 
   function initCustomAudioPlayer() {
     const savedVol = Number(localStorage.getItem("mts_volume"));
@@ -1985,6 +2421,31 @@
     } else {
       audioEl.volume = 0.85;
     }
+
+    syncLiveLyricsToggleUI();
+    toggleLiveLrcBtn.addEventListener("click", () => {
+      liveLrcHidden = !liveLrcHidden;
+      localStorage.setItem("mts_live_lrc_hidden", liveLrcHidden ? "1" : "0");
+      syncLiveLyricsToggleUI();
+      if (!liveLrcHidden) updateActiveLiveLyric(audioEl.currentTime || 0, true);
+    });
+
+    // Live-parse whenever user edits lyrics directly in textarea
+    $("#field-lyrics").addEventListener("input", refreshLiveLyricsFromEditor);
+
+    // Click any live lyric line to seek & verify timing
+    liveScrollEl.addEventListener("click", (e) => {
+      const lineEl = e.target.closest(".live-lyric-line");
+      if (!lineEl || !audioEl.src) return;
+      const targetTime = Number(lineEl.getAttribute("data-lrc-time"));
+      if (!Number.isNaN(targetTime)) {
+        audioEl.currentTime = targetTime;
+        updateActiveLiveLyric(targetTime, true);
+        if (audioEl.paused) {
+          audioEl.play().catch(() => {});
+        }
+      }
+    });
 
     playBtn.addEventListener("click", () => {
       if (!audioEl.src) return;
@@ -2013,12 +2474,15 @@
       if (audioEl.duration && Number.isFinite(audioEl.duration)) {
         const target = (Number(seekRange.value) / 1000) * audioEl.duration;
         $("#audio-time-cur").textContent = formatDuration(target);
+        updateActiveLiveLyric(target, false);
       }
     });
 
     seekRange.addEventListener("change", () => {
       if (audioEl.duration && Number.isFinite(audioEl.duration)) {
-        audioEl.currentTime = (Number(seekRange.value) / 1000) * audioEl.duration;
+        const target = (Number(seekRange.value) / 1000) * audioEl.duration;
+        audioEl.currentTime = target;
+        updateActiveLiveLyric(target, true);
       }
       isSeekingAudio = false;
     });
@@ -2040,12 +2504,14 @@
         $("#audio-time-dur").textContent = formatDuration(dur);
         seekRange.value = String(Math.round((cur / dur) * 1000));
       }
+      updateActiveLiveLyric(cur, false);
     });
   }
 
   function syncAudioPlayerUI() {
     playBtn.textContent = audioEl.paused ? t("audioPlay") : t("audioPause");
     muteBtn.textContent = audioEl.muted || audioEl.volume === 0 ? t("audioUnmute") : t("audioMute");
+    syncLiveLyricsToggleUI();
   }
 
   // ---------------------------------------------------------------------------
@@ -2055,6 +2521,7 @@
   applyStaticI18n();
   document.title = t("appTitle");
   applyTheme(state.theme);
+  if (topbarMenu) topbarMenu.syncLabels();
   applyViewMode(state.viewMode);
   updateSortUI();
   initCustomAudioPlayer();

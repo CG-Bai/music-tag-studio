@@ -52,10 +52,7 @@
           <input type="file" id="quick-upload-input" multiple accept=".mp3,.flac,.m4a,.mp4,.ogg,.opus,.wav" hidden />
         </label>
         <button id="btn-batch-scrape" class="btn btn-accent" disabled data-i18n="batchScrape">批量刮削</button>
-        <button id="btn-toggle-lang" class="btn btn-secondary" data-i18n="langSwitch">EN</button>
-        <button id="btn-toggle-theme" class="btn btn-secondary">浅色模式</button>
-        <a href="/admin" class="btn btn-secondary" data-i18n="adminCenter">后台管理</a>
-        <button id="btn-logout" class="btn btn-ghost hidden" data-i18n="logout">退出登录</button>
+        <div id="topbar-menu-mount"></div>
       </div>
     </header>
 
@@ -165,28 +162,16 @@
                 </div>
                 <div id="track-relpath" class="relpath-text muted"></div>
                 <div id="track-tech-info" class="tech-info muted"></div>
-                <div class="audio-row">
-                  <audio id="audio-player" preload="metadata"></audio>
-                  <div class="custom-player">
-                    <button id="btn-audio-play" type="button" class="btn btn-xs btn-primary player-play-btn" data-i18n="audioPlay">播放</button>
-                    <span id="audio-time-cur" class="player-time">00:00</span>
-                    <input id="audio-seek" type="range" class="player-range" min="0" max="1000" value="0" />
-                    <span id="audio-time-dur" class="player-time muted">00:00</span>
-                    <button id="btn-audio-mute" type="button" class="btn btn-xs btn-ghost player-mute-btn" data-i18n="audioMute">静音</button>
-                    <input id="audio-volume" type="range" class="player-vol-range" min="0" max="100" value="85" />
-                  </div>
+                <div class="editor-toolbar header-actions-row">
+                  <button id="btn-parse-filename" class="btn btn-xs btn-secondary" data-i18n="parseFilename">从文件名提取</button>
+                  <button id="btn-quick-search" class="btn btn-xs btn-accent" data-i18n="onlineSearch">联网搜索</button>
                   <a id="btn-download-track" class="btn btn-xs btn-secondary" download data-i18n="downloadOrig">下载原文件</a>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="chk-auto-search" checked />
+                    <span data-i18n="autoSearch">切歌自动搜索</span>
+                  </label>
                 </div>
               </div>
-            </div>
-
-            <div class="editor-toolbar">
-              <button id="btn-parse-filename" class="btn btn-xs btn-secondary" data-i18n="parseFilename">从文件名提取</button>
-              <button id="btn-quick-search" class="btn btn-xs btn-accent" data-i18n="onlineSearch">联网搜索</button>
-              <label class="checkbox-inline">
-                <input type="checkbox" id="chk-auto-search" checked />
-                <span data-i18n="autoSearch">切歌自动搜索</span>
-              </label>
             </div>
 
             <div class="form-grid">
@@ -245,13 +230,34 @@
             </div>
           </div>
 
-          <!-- Permanently Pinned Footer -->
+          <!-- Pinned Action Bar (Above Bottom Lyrics Player) -->
           <div class="editor-footer">
             <span id="save-status" class="muted small"></span>
             <div class="footer-btns">
               <button id="btn-reload-track" class="btn btn-secondary" data-i18n="resetChanges">重置修改</button>
               <button id="btn-export-track" class="btn btn-secondary" data-i18n="exportDownload" data-i18n-title="exportDownloadTip">仅下载修改版</button>
               <button id="btn-save-track" class="btn btn-primary" data-i18n="saveToServer">保存写入原文件</button>
+            </div>
+          </div>
+
+          <!-- Fixed Bottom Real-Time Synced Lyrics Verification Player -->
+          <div class="synced-player-dock">
+            <div id="live-lyrics-stage" class="live-lyrics-stage">
+              <div id="live-lyrics-scroll" class="live-lyrics-scroll">
+                <div class="live-lyric-empty muted small" data-i18n="liveLyricsEmpty">播放歌曲后将在此实时滚动显示当前歌词，点击任意歌词行可跳转校对时间轴</div>
+              </div>
+            </div>
+            <div class="dock-player-row">
+              <audio id="audio-player" preload="metadata"></audio>
+              <div class="custom-player">
+                <button id="btn-audio-play" type="button" class="btn btn-xs btn-primary player-play-btn" data-i18n="audioPlay">播放</button>
+                <span id="audio-time-cur" class="player-time">00:00</span>
+                <input id="audio-seek" type="range" class="player-range" min="0" max="1000" value="0" />
+                <span id="audio-time-dur" class="player-time muted">00:00</span>
+                <button id="btn-audio-mute" type="button" class="btn btn-xs btn-ghost player-mute-btn" data-i18n="audioMute">静音</button>
+                <input id="audio-volume" type="range" class="player-vol-range" min="0" max="100" value="85" />
+                <button id="btn-toggle-live-lrc" type="button" class="btn btn-xs btn-ghost" data-i18n="liveLyricsHide">收起歌词</button>
+              </div>
             </div>
           </div>
         </div>
@@ -360,10 +366,17 @@
         </div>
       </div>
 
-      <div id="batch-preview-list" class="batch-preview-list">
-        <div class="empty-state small-empty">
-          <p class="muted" data-i18n="batchEmptyPreview">点击上方「开始刮削预览」获取所有选中歌曲的匹配信息，确认无误后再保存。</p>
-        </div>
+      <div id="batch-split-body" class="batch-split-body">
+        <aside id="batch-sidebar" class="batch-sidebar">
+          <div class="empty-state small-empty">
+            <p class="muted small" data-i18n="batchEmptySidebar">点击「开始刮削预览」后显示歌曲列表</p>
+          </div>
+        </aside>
+        <section id="batch-detail-pane" class="batch-detail-pane">
+          <div class="empty-state full">
+            <p class="muted" data-i18n="batchEmptyPreview">点击上方「开始刮削预览」获取所有选中歌曲的匹配信息，确认无误后再保存。</p>
+          </div>
+        </section>
       </div>
 
       <div class="modal-footer batch-footer">
@@ -388,6 +401,7 @@
   <div id="toast-container" class="toast-container"></div>
 
   <script src="/static/i18n.js"></script>
+  <script src="/static/topbar-menu.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

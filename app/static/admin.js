@@ -40,35 +40,39 @@
     return data;
   }
 
+  let topbarMenu = null;
+
   function applyTheme(theme) {
     state.theme = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", state.theme);
     localStorage.setItem("mts_theme", state.theme);
-    $("#btn-toggle-theme").textContent = state.theme === "dark" ? t("lightMode") : t("darkMode");
+    if (topbarMenu) topbarMenu.syncLabels();
   }
 
   function refreshLanguageUI() {
     applyStaticI18n();
     document.title = t("adminPageTitle");
-    $("#btn-toggle-theme").textContent = state.theme === "dark" ? t("lightMode") : t("darkMode");
+    if (topbarMenu) topbarMenu.syncLabels();
     $("#spotify-status-badge").textContent = state.spotifyConfigured
       ? t("spotifyConfigured")
       : t("spotifyUnconfigured");
     loadHistory();
   }
 
-  $("#btn-toggle-theme").addEventListener("click", () => {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
-  });
-
-  $("#btn-toggle-lang").addEventListener("click", () => {
-    setLang(getLang() === "zh" ? "en" : "zh");
-    refreshLanguageUI();
-  });
-
-  $("#btn-logout").addEventListener("click", async () => {
-    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
-    window.location.href = "/";
+  topbarMenu = window.MTS_TOPBAR.initTopbarMenu({
+    containerSelector: "#topbar-menu-mount",
+    currentPage: "admin",
+    getTheme: () => state.theme,
+    onToggleTheme: () => applyTheme(state.theme === "dark" ? "light" : "dark"),
+    onToggleLang: () => {
+      setLang(getLang() === "zh" ? "en" : "zh");
+      refreshLanguageUI();
+    },
+    onLogout: async () => {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+      window.location.href = "/";
+    },
+    onToast: toast,
   });
 
   $$(".admin-tab").forEach((btn) => {
@@ -248,7 +252,11 @@
       window.location.href = "/";
       return;
     }
-    $("#btn-logout").classList.toggle("hidden", !status.auth_enabled);
+    if (topbarMenu) {
+      topbarMenu.setAuthVisible(status.auth_enabled);
+      topbarMenu.syncLabels();
+      topbarMenu.checkForUpdates();
+    }
     await Promise.all([loadProfile(), loadHistory()]);
   }
 

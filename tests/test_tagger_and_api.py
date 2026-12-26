@@ -264,6 +264,12 @@ def run_tests(tmp_root: Path) -> None:
     assert r.status_code == 200 and r.json()["succeeded"] == 1, r.text
     assert r.json()["results"][0]["track"]["title"] == "Batch Confirmed Title"
 
+    # 9f. Semver comparison & update-check response schema
+    assert main._is_newer_version("1.2.0", "1.1.0") is True
+    assert main._is_newer_version("v2.0.0", "1.9.9") is True
+    assert main._is_newer_version("1.1.0", "1.1.0") is False
+    assert main._is_newer_version("1.0.9", "1.1.0") is False
+
     # 10. Static index, standalone /admin, folder deep-link /001, and voice.svg favicon served
     r = client.get("/")
     assert r.status_code == 200 and "MusicTag Studio" in r.text

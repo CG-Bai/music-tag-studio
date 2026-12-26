@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import base64
 import mimetypes
+import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -84,10 +87,114 @@ def on_startup() -> None:
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
+        "version": config.APP_VERSION,
         "music_dir": str(config.MUSIC_DIR),
         "auth_enabled": config.AUTH_ENABLED,
         "needs_setup": auth.needs_setup(),
     }
+
+
+_update_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+UPDATE_CACHE_TTL = 1800  # 30 minutes
+
+
+def _parse_semver(ver: str) -> tuple[int, ...]:
+    cleaned = re.sub(r"^[vV]", "", str(ver or "").strip())
+    nums = re.findall(r"\d+", cleaned)
+    return tuple(int(n) for n in nums[:4]) if nums else (0,)
+
+
+def _is_newer_version(latest: str, current: str) -> bool:
+    a = _parse_semver(latest)
+    b = _parse_semver(current)
+    max_len = max(len(a), len(b))
+    a_pad = a + (0,) * (max_len - len(a))
+    b_pad = b + (0,) * (max_len - len(b))
+    return a_pad > b_pad
+
+
+@app.get("/api/system/update-check")
+async def check_system_update(force: bool = Query(default=False)) -> dict[str, Any]:
+    now = time.time()
+    if (
+        not force
+        and _update_cache["data"] is not None
+        and (now - float(_update_cache["ts"])) < UPDATE_CACHE_TTL
+    ):
+        return _update_cache["data"]
+
+    result: dict[str, Any] = {
+        "current_version": config.APP_VERSION,
+        "latest_version": config.APP_VERSION,
+        "has_update": False,
+        "release_name": "",
+        "release_notes": "",
+        "release_url": f"{config.GITHUB_REPO_URL}/releases",
+        "repo_url": config.GITHUB_REPO_URL,
+        "published_at": "",
+        "checked": False,
+    }
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"MusicTagStudio/{config.APP_VERSION}",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0), follow_redirects=True) as client:
+            resp = await client.get(
+                f"https://api.github.com/repos/{config.GITHUB_REPO}/releases/latest",
+                headers=headers,
+            )
+            if resp.status_code == 200:
+                rel = resp.json()
+                tag = str(rel.get("tag_name") or "").strip()
+                latest_clean = tag.lstrip("vV")
+                if latest_clean:
+                    result.update(
+                        {
+                            "latest_version": latest_clean,
+                            "has_update": _is_newer_version(latest_clean, config.APP_VERSION),
+                            "release_name": str(rel.get("name") or tag),
+                            "release_notes": str(rel.get("body") or "").strip(),
+                            "release_url": str(rel.get("html_url") or result["release_url"]),
+                            "published_at": str(rel.get("published_at") or ""),
+                            "checked": True,
+                        }
+                    )
+            else:
+                # Fallback to latest git tag if no formal GitHub Release has been published yet
+                t_resp = await client.get(
+                    f"https://api.github.com/repos/{config.GITHUB_REPO}/tags",
+                    params={"per_page": 5},
+                    headers=headers,
+                )
+                if t_resp.status_code == 200:
+                    tags = t_resp.json()
+                    if isinstance(tags, list) and tags:
+                        best_tag = max(
+                            (str(item.get("name") or "") for item in tags if item.get("name")),
+                            key=_parse_semver,
+                            default="",
+                        )
+                        latest_clean = best_tag.lstrip("vV")
+                        if latest_clean:
+                            result.update(
+                                {
+                                    "latest_version": latest_clean,
+                                    "has_update": _is_newer_version(latest_clean, config.APP_VERSION),
+                                    "release_name": best_tag,
+                                    "release_url": f"{config.GITHUB_REPO_URL}/releases/tag/{best_tag}",
+                                    "checked": True,
+                                }
+                            )
+                    else:
+                        result["checked"] = True
+    except Exception:
+        pass
+
+    _update_cache["ts"] = now
+    _update_cache["data"] = result
+    return result
 
 
 class LoginRequest(BaseModel):
@@ -817,7 +924,11 @@ async def batch_preview_tracks(payload: AutoScrapeRequest) -> dict[str, Any]:
                 sources=payload.sources,
             )
 
-            best_meta = found["metadata"][0] if found["metadata"] else None
+            combined_cands = (found.get("combined") or [])[:12]
+            cover_cands = (found.get("covers") or [])[:16]
+            lyric_cands = (found.get("lyrics") or [])[:12]
+
+            best_meta = combined_cands[0] if combined_cands else (found["metadata"][0] if found["metadata"] else None)
             best_lrc = found["lyrics"][0] if found["lyrics"] else None
 
             if not best_meta and not best_lrc:
@@ -827,7 +938,20 @@ async def batch_preview_tracks(payload: AutoScrapeRequest) -> dict[str, Any]:
                         "filename": cur["filename"],
                         "ok": False,
                         "message": "未搜索到匹配结果",
-                        "current": cur,
+                        "current": {
+                            "title": cur.get("title", ""),
+                            "artist": cur.get("artist", ""),
+                            "album": cur.get("album", ""),
+                            "album_artist": cur.get("album_artist", ""),
+                            "track": cur.get("track", ""),
+                            "year": cur.get("year", ""),
+                            "genre": cur.get("genre", ""),
+                            "has_cover": cur.get("has_cover", False),
+                            "has_lyrics": bool(cur.get("lyrics")),
+                            "lyrics": cur.get("lyrics", ""),
+                            "mtime": cur.get("mtime", 0),
+                        },
+                        "candidates": {"combined": [], "covers": [], "lyrics": []},
                     }
                 )
                 continue
@@ -842,17 +966,22 @@ async def batch_preview_tracks(payload: AutoScrapeRequest) -> dict[str, Any]:
                         if candidate_val != str(cur.get(field) or "").strip():
                             changed_fields.append(field)
 
-            if payload.scrape_lyrics and best_lrc:
+            preferred_lrc = (best_meta.get("lyrics") if best_meta else "") or (best_lrc["lyrics"] if best_lrc else "")
+            if payload.scrape_lyrics and preferred_lrc:
                 if payload.overwrite_existing or not cur.get("lyrics"):
-                    proposed["lyrics"] = best_lrc["lyrics"]
+                    proposed["lyrics"] = preferred_lrc
                     changed_fields.append("lyrics")
 
             cover_url = ""
             cover_thumb = ""
             if payload.scrape_cover and (payload.overwrite_existing or not cur.get("has_cover")):
-                if found["covers"]:
-                    cover_url = found["covers"][0]["url"]
-                    cover_thumb = found["covers"][0].get("thumb") or cover_url
+                if best_meta and best_meta.get("cover_url"):
+                    cover_url = best_meta["cover_url"]
+                    cover_thumb = best_meta.get("cover_thumb") or cover_url
+                elif cover_cands:
+                    cover_url = cover_cands[0]["url"]
+                    cover_thumb = cover_cands[0].get("thumb") or cover_url
+                if cover_url:
                     proposed["cover_url"] = cover_url
                     changed_fields.append("cover")
 
@@ -867,6 +996,7 @@ async def batch_preview_tracks(payload: AutoScrapeRequest) -> dict[str, Any]:
                     "filename": cur["filename"],
                     "ok": True,
                     "source": src_label,
+                    "selected_cand_idx": 0 if combined_cands else -1,
                     "message": (
                         f"匹配成功 ({src_label})"
                         if changed_fields
@@ -889,11 +1019,11 @@ async def batch_preview_tracks(payload: AutoScrapeRequest) -> dict[str, Any]:
                     },
                     "proposed": proposed,
                     "cover_thumb": cover_thumb,
-                    "lyrics_preview": (
-                        "\n".join(str(proposed.get("lyrics") or "").splitlines()[:3])
-                        if proposed.get("lyrics")
-                        else ""
-                    ),
+                    "candidates": {
+                        "combined": combined_cands,
+                        "covers": cover_cands,
+                        "lyrics": lyric_cands,
+                    },
                 }
             )
         except Exception as exc:

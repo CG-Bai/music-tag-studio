@@ -8,6 +8,10 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
     {".mp3", ".flac", ".m4a", ".mp4", ".ogg", ".opus", ".wav"}
 )
 
+APP_VERSION: str = os.getenv("APP_VERSION", "1.1.0").strip()
+GITHUB_REPO: str = os.getenv("GITHUB_REPO", "CG-Bai/music-tag-studio").strip()
+GITHUB_REPO_URL: str = f"https://github.com/{GITHUB_REPO}"
+
 MUSIC_DIR: Path = Path(os.getenv("MUSIC_DIR", "/music")).resolve()
 DATA_DIR: Path = Path(os.getenv("DATA_DIR", "/data")).resolve()
 TEMP_UPLOAD_DIR: Path = Path(
