@@ -54,7 +54,7 @@
           }
           <button id="btn-check-update" type="button" class="top-menu-item">
             <span data-i18n="checkUpdate">检查更新</span>
-            <span id="menu-version-val" class="top-menu-val">v1.1.0</span>
+            <span id="menu-version-val" class="top-menu-val">v1.2.0</span>
           </button>
           <a href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer" class="top-menu-item">
             <span data-i18n="aboutGithub">关于</span>
@@ -327,6 +327,22 @@
 
     document.getElementById("btn-close-update-modal").addEventListener("click", closeUpdateModal);
     document.getElementById("btn-update-modal-close").addEventListener("click", closeUpdateModal);
+
+    // In desktop pywebview mode, open external target="_blank" links in the real system browser
+    document.addEventListener("click", (e) => {
+      const link = e.target.closest('a[target="_blank"]');
+      if (!link) return;
+      const href = link.getAttribute("href") || "";
+      if (
+        href.startsWith("http") &&
+        window.pywebview &&
+        window.pywebview.api &&
+        typeof window.pywebview.api.open_external === "function"
+      ) {
+        e.preventDefault();
+        window.pywebview.api.open_external(href);
+      }
+    });
 
     syncLabels();
 

@@ -19,13 +19,18 @@
   const DEFAULT_SOURCES = ["kugou", "qq", "netease", "kuwo", "migu", "itunes", "deezer", "lrclib"];
   const CN_SOURCES = ["kugou", "qq", "netease", "kuwo", "migu"];
 
+  const DEFAULT_THEME = document.documentElement.getAttribute("data-desktop") === "true" ? "light" : "dark";
+
   const state = {
-    theme: localStorage.getItem("mts_theme") || "dark",
+    theme: localStorage.getItem("mts_theme") || DEFAULT_THEME,
     viewMode: localStorage.getItem("mts_view_mode") || "list",
     sortField: localStorage.getItem("mts_sort_field") || "filename",
     sortDir: localStorage.getItem("mts_sort_dir") === "desc" ? "desc" : "asc",
     leftScope: "server", // "server" | "temp"
     tempCount: 0,
+    desktopMode: false,
+    desktopRootDir: "",
+    desktopLoaded: false,
     authEnabled: false,
     needsSetup: false,
     authenticated: false,
@@ -34,6 +39,7 @@
     spotifyConfigured: false,
     currentDir: "",
     parentDir: null,
+    breadcrumbs: [],
     folders: [],
     tracks: [],
     includeSubdirs: false,
@@ -95,8 +101,14 @@
     );
   }
 
-  window.addEventListener("popstate", () => {
+  window.addEventListener("popstate", (e) => {
     if (!state.authenticated && state.authEnabled) return;
+    if (state.desktopMode) {
+      if (!state.desktopLoaded) return;
+      const targetDir = e.state && typeof e.state.dir === "string" ? e.state.dir : "";
+      loadServerDirectory(targetDir, { pushUrl: false });
+      return;
+    }
     const targetDir = getDirFromUrl();
     loadServerDirectory(targetDir, { pushUrl: false });
   });
@@ -166,17 +178,33 @@
 
   let topbarMenu = null;
 
+  function syncNativeTitlebar() {
+    try {
+      if (
+        window.pywebview &&
+        window.pywebview.api &&
+        typeof window.pywebview.api.set_titlebar_theme === "function"
+      ) {
+        window.pywebview.api.set_titlebar_theme(state.theme);
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener("pywebviewready", syncNativeTitlebar);
+
   function applyTheme(theme) {
     state.theme = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", state.theme);
     localStorage.setItem("mts_theme", state.theme);
     if (topbarMenu) topbarMenu.syncLabels();
+    syncNativeTitlebar();
   }
 
   function refreshLanguageUI() {
     applyStaticI18n();
     document.title = t("appTitle");
     if (topbarMenu) topbarMenu.syncLabels();
+    applyDesktopModeUI();
     updateSortUI();
     syncAudioPlayerUI();
     refreshLiveLyricsFromEditor();
@@ -326,8 +354,42 @@
   // ---------------------------------------------------------------------------
 
   function updateGreeting() {
+    const badge = $("#user-greeting");
+    if (state.desktopMode) {
+      badge.classList.add("hidden");
+      return;
+    }
+    badge.classList.remove("hidden");
     const label = state.nickname || state.username;
-    $("#user-greeting").textContent = label ? `${t("currentUserPrefix")}${label}` : "Docker / 1Panel";
+    badge.textContent = label ? `${t("currentUserPrefix")}${label}` : "Docker / 1Panel";
+  }
+
+  function applyDesktopModeUI() {
+    const isDesk = state.desktopMode;
+    $("#user-greeting").classList.toggle("hidden", isDesk);
+    $("#btn-desktop-pick-folder").classList.toggle("hidden", !isDesk);
+    $("#btn-desktop-pick-files").classList.toggle("hidden", !isDesk);
+    $("#btn-desktop-clear").classList.toggle("hidden", !isDesk);
+    $("#lbl-web-upload").classList.toggle("hidden", isDesk);
+    $("#left-scope-switch").classList.toggle("hidden", isDesk);
+    $("#desktop-pane-title").classList.toggle("hidden", !isDesk);
+    $("#btn-download-track").classList.toggle("hidden", isDesk);
+    $("#btn-reveal-explorer").classList.toggle("hidden", !isDesk);
+    $("#btn-export-track").classList.toggle("hidden", isDesk);
+    const tempDescEl = $("#temp-nav-wrap .muted");
+    if (tempDescEl) {
+      tempDescEl.textContent = isDesk ? t("desktopOpenedDesc") : t("tempAreaDesc");
+    }
+    const clearTempBtn = $("#btn-temp-clear");
+    if (clearTempBtn) {
+      clearTempBtn.textContent = isDesk ? t("desktopClearList") : t("clearTemp");
+    }
+    const dropSubEl = $("#global-drop-overlay .muted");
+    if (dropSubEl) {
+      dropSubEl.textContent = isDesk ? t("desktopDropOverlaySub") : t("dropOverlaySub");
+    }
+    updateScopeUI();
+    updateGreeting();
   }
 
   function showLogin() {
@@ -351,24 +413,35 @@
 
   async function checkAuth() {
     const info = await fetch("/api/auth/status", { credentials: "same-origin" }).then((r) => r.json());
+    state.desktopMode = Boolean(info.desktop_mode);
+    state.desktopRootDir = info.music_dir || "";
     state.authEnabled = Boolean(info.auth_enabled);
     state.needsSetup = Boolean(info.needs_setup);
     state.authenticated = Boolean(info.authenticated);
     state.username = info.username || "";
     state.nickname = info.nickname || "";
     state.spotifyConfigured = Boolean(info.spotify_configured);
-    updateGreeting();
+    applyDesktopModeUI();
     renderSourceDropdown();
     if (topbarMenu) topbarMenu.setAuthVisible(state.authEnabled);
     if (state.authEnabled && (state.needsSetup || !state.authenticated)) {
       showLogin();
     } else {
       hideLogin();
-      const initialDir = getDirFromUrl();
-      await Promise.all([
-        loadServerDirectory(initialDir, { pushUrl: false }),
-        refreshTempCount(),
-      ]);
+      if (state.desktopMode) {
+        // Windows Desktop starts clean & empty until user picks a folder or files
+        state.desktopLoaded = false;
+        state.folders = [];
+        state.tracks = [];
+        updateScopeUI();
+        renderLeftPane();
+      } else {
+        const initialDir = getDirFromUrl();
+        await Promise.all([
+          loadServerDirectory(initialDir, { pushUrl: false }),
+          refreshTempCount(),
+        ]);
+      }
       if (topbarMenu) topbarMenu.checkForUpdates();
     }
   }
@@ -430,6 +503,7 @@
 
   $("#brand-home-link").addEventListener("click", (e) => {
     e.preventDefault();
+    if (state.desktopMode && !state.desktopLoaded) return;
     loadServerDirectory("", { pushUrl: true });
   });
 
@@ -443,15 +517,23 @@
     const isTemp = state.leftScope === "temp";
     $("#btn-scope-server").classList.toggle("active", !isTemp);
     $("#btn-scope-temp").classList.toggle("active", isTemp);
-    $("#server-nav-wrap").classList.toggle("hidden", isTemp);
-    $("#temp-nav-wrap").classList.toggle("hidden", !isTemp);
-    $("#lbl-include-sub").classList.toggle("hidden", isTemp);
+    if (state.desktopMode) {
+      // Desktop mode: hide directory nav bar until a folder is actually opened
+      $("#server-nav-wrap").classList.toggle("hidden", isTemp || !state.desktopLoaded);
+      $("#temp-nav-wrap").classList.toggle("hidden", !isTemp || !state.tracks.length);
+      $("#lbl-include-sub").classList.toggle("hidden", isTemp || !state.desktopLoaded);
+    } else {
+      $("#server-nav-wrap").classList.toggle("hidden", isTemp);
+      $("#temp-nav-wrap").classList.toggle("hidden", !isTemp);
+      $("#lbl-include-sub").classList.toggle("hidden", isTemp);
+    }
     $("#temp-count-badge").textContent = String(state.tempCount);
   }
 
   async function refreshTempCount() {
     try {
-      const data = await api("/api/temp/list");
+      const endpoint = state.desktopMode ? "/api/desktop/opened-files" : "/api/temp/list";
+      const data = await api(endpoint);
       state.tempCount = data.total || 0;
       $("#temp-count-badge").textContent = String(state.tempCount);
       return data.tracks || [];
@@ -491,9 +573,9 @@
 
   $("#btn-temp-clear").addEventListener("click", async () => {
     try {
-      await api("/api/temp/clear", { method: "DELETE" });
+      await api(state.desktopMode ? "/api/desktop/opened-files" : "/api/temp/clear", { method: "DELETE" });
       state.tempCount = 0;
-      if (state.activePath && state.activePath.startsWith("__temp__/")) {
+      if (state.activePath && (state.activePath.startsWith("__temp__/") || state.activePath.startsWith("__local__/"))) {
         state.activePath = null;
         renderEditor(null);
       }
@@ -501,6 +583,104 @@
       await loadTempTracks();
     } catch (err) {
       toast(err.message, "err");
+    }
+  });
+
+  // Native Windows Desktop Folder / File Picker & Direct Drag-and-Drop
+  async function openDesktopPaths(paths) {
+    if (!paths || !paths.length) return;
+    try {
+      const data = await api("/api/desktop/open-files", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths }),
+      });
+      const addedFolders = data.added_folders || 0;
+      const addedFiles = data.added_files || 0;
+      if (!addedFolders && !addedFiles) {
+        toast(getLang() === "en" ? "No supported audio files or folders found" : "未找到支持的音频文件或文件夹", "err");
+        return;
+      }
+      state.desktopLoaded = true;
+      state.leftScope = "server";
+      updateScopeUI();
+      await loadServerDirectory(data.open_dir || "", { pushUrl: true });
+      if (data.first_track_path) {
+        selectTrack(data.first_track_path);
+      }
+      if (getLang() === "en") {
+        const parts = [];
+        if (addedFolders) parts.push(`${addedFolders} folder(s)`);
+        if (addedFiles) parts.push(`${addedFiles} file(s)`);
+        toast(`Imported ${parts.join(" & ")}`);
+      } else {
+        const parts = [];
+        if (addedFolders) parts.push(`${addedFolders} 个文件夹`);
+        if (addedFiles) parts.push(`${addedFiles} 首本地歌曲`);
+        toast(`已导入 ${parts.join("、")}`);
+      }
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  $("#btn-desktop-pick-folder").addEventListener("click", async () => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    try {
+      const res = await window.pywebview.api.pick_folder();
+      if (res && res.ok && res.path) {
+        await openDesktopPaths([res.path]);
+      }
+    } catch (err) {
+      toast(err.message || String(err), "err");
+    }
+  });
+
+  $("#btn-desktop-clear").addEventListener("click", async () => {
+    try {
+      await api("/api/desktop/workspace", { method: "DELETE" });
+      state.desktopLoaded = false;
+      state.currentDir = "";
+      state.parentDir = null;
+      state.breadcrumbs = [];
+      state.folders = [];
+      state.tracks = [];
+      state.selectedPaths.clear();
+      if (state.activePath) {
+        state.activePath = null;
+        renderEditor(null);
+      }
+      updateScopeUI();
+      renderLeftPane();
+      toast(t("desktopClearedToast"));
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("#btn-reveal-explorer").addEventListener("click", () => {
+    if (!state.activePath || !window.pywebview || !window.pywebview.api) return;
+    window.pywebview.api.reveal_in_explorer(state.activePath);
+  });
+
+  $("#btn-desktop-pick-files").addEventListener("click", async () => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    try {
+      const res = await window.pywebview.api.pick_files();
+      if (res && res.ok && res.paths && res.paths.length) {
+        await openDesktopPaths(res.paths);
+      }
+    } catch (err) {
+      toast(err.message || String(err), "err");
+    }
+  });
+
+  window.addEventListener("mts-desktop-files-dropped", (e) => {
+    const paths = (e.detail && e.detail.paths) || [];
+    if (paths.length) {
+      dropOverlay.classList.add("hidden");
+      windowDragDepth = 0;
+      openDesktopPaths(paths);
     }
   });
 
@@ -526,12 +706,17 @@
       const data = await api(`/api/fs/list?path=${encodeURIComponent(path)}&with_meta=true`);
       state.currentDir = data.path || "";
       state.parentDir = data.parent;
+      state.breadcrumbs = data.breadcrumbs || [];
       state.folders = data.folders || [];
 
       if (pushUrl) {
-        const targetUrl = buildDirUrl(state.currentDir);
-        if (window.location.pathname !== targetUrl) {
-          window.history.pushState({ dir: state.currentDir }, "", targetUrl);
+        if (state.desktopMode) {
+          window.history.pushState({ dir: state.currentDir }, "", "/");
+        } else {
+          const targetUrl = buildDirUrl(state.currentDir);
+          if (window.location.pathname !== targetUrl) {
+            window.history.pushState({ dir: state.currentDir }, "", targetUrl);
+          }
         }
       }
 
@@ -565,8 +750,17 @@
   function renderBreadcrumb() {
     $("#btn-dir-up").disabled = state.parentDir === null;
     const bc = $("#dir-breadcrumb");
+    if (state.desktopMode) {
+      let html = `<button type="button" class="crumb-btn" data-crumb="">${escapeHtml(t("desktopRootLabel"))}</button>`;
+      for (const item of state.breadcrumbs || []) {
+        html += `<span class="crumb-sep">/</span><button type="button" class="crumb-btn" data-crumb="${escapeHtml(item.path)}">${escapeHtml(item.label)}</button>`;
+      }
+      bc.innerHTML = html;
+      return;
+    }
+    const rootLabel = t("rootDir");
     const parts = state.currentDir ? state.currentDir.split("/").filter(Boolean) : [];
-    let html = `<button type="button" class="crumb-btn" data-crumb="">${escapeHtml(t("rootDir"))}</button>`;
+    let html = `<button type="button" class="crumb-btn" data-crumb="">${escapeHtml(rootLabel)}</button>`;
     let acc = "";
     for (const part of parts) {
       acc = acc ? `${acc}/${part}` : part;
@@ -673,8 +867,18 @@
     updateSelectionSummary();
 
     if (!folders.length && !tracks.length) {
-      const emptyTitle = state.leftScope === "temp" ? t("tempEmptyTitle") : t("emptyDirTitle");
-      const emptyDesc = state.leftScope === "temp" ? t("tempEmptyDesc") : t("emptyDirDesc");
+      let emptyTitle;
+      let emptyDesc;
+      if (state.desktopMode && !state.desktopLoaded) {
+        emptyTitle = t("desktopStartEmptyTitle");
+        emptyDesc = t("desktopStartEmptyDesc");
+      } else if (state.leftScope === "temp") {
+        emptyTitle = state.desktopMode ? t("desktopOpenedEmptyTitle") : t("tempEmptyTitle");
+        emptyDesc = state.desktopMode ? t("desktopOpenedEmptyDesc") : t("tempEmptyDesc");
+      } else {
+        emptyTitle = t("emptyDirTitle");
+        emptyDesc = t("emptyDirDesc");
+      }
       contentEl.innerHTML = `<div class="empty-state small-empty">
         <p>${escapeHtml(emptyTitle)}</p>
         <p class="muted small">${escapeHtml(emptyDesc)}</p>
@@ -688,10 +892,11 @@
       html += folders
         .map(
           (f) => `
-          <div class="folder-row" data-open-dir="${escapeHtml(f.path)}">
+          <div class="folder-row" data-open-dir="${escapeHtml(f.path)}" title="${escapeHtml(f.display_path || f.name)}">
             <span class="folder-icon-box">${FOLDER_SVG}</span>
             <span class="folder-name">${escapeHtml(f.name)}</span>
             <span class="count-chip">${f.item_count ?? 0}</span>
+            ${f.removable ? `<button type="button" class="folder-remove-btn" data-remove-desktop="${escapeHtml(f.path)}">${escapeHtml(t("removeTempItem"))}</button>` : ""}
           </div>
         `
         )
@@ -713,6 +918,12 @@
           const isSelected = state.selectedPaths.has(item.path);
           const rawFilename = item.filename || item.name || item.path;
 
+          const removeBtnHtml = item.removable
+            ? `<button type="button" class="track-temp-del" data-remove-desktop="${escapeHtml(item.path)}">${escapeHtml(t("removeTempItem"))}</button>`
+            : state.leftScope === "temp"
+            ? `<button type="button" class="track-temp-del" data-del-temp="${escapeHtml(item.path)}">${escapeHtml(t("removeTempItem"))}</button>`
+            : "";
+
           if (state.viewMode === "filename") {
             return `
               <div class="track-item ${isActive ? "active" : ""} ${isSelected ? "selected" : ""}" data-path="${escapeHtml(item.path)}" data-idx="${idx}" title="${escapeHtml(rawFilename)}">
@@ -722,7 +933,7 @@
                 <div class="track-row-main" data-open-track="${escapeHtml(item.path)}">
                   <span class="track-filename-only">${escapeHtml(rawFilename)}</span>
                 </div>
-                ${state.leftScope === "temp" ? `<button type="button" class="track-temp-del" data-del-temp="${escapeHtml(item.path)}">${escapeHtml(t("removeTempItem"))}</button>` : ""}
+                ${removeBtnHtml}
               </div>
             `;
           }
@@ -750,7 +961,7 @@
                   </div>
                 </div>
               </div>
-              ${state.leftScope === "temp" && state.viewMode !== "grid" ? `<button type="button" class="track-temp-del" data-del-temp="${escapeHtml(item.path)}">${escapeHtml(t("removeTempItem"))}</button>` : ""}
+              ${state.viewMode !== "grid" ? removeBtnHtml : ""}
             </div>
           `;
         })
@@ -857,12 +1068,43 @@
 
   $("#dir-content").addEventListener("click", async (e) => {
     if (trackDrag.suppressNextClick) return;
+    const remDeskBtn = e.target.closest("[data-remove-desktop]");
+    if (remDeskBtn) {
+      e.stopPropagation();
+      const p = remDeskBtn.getAttribute("data-remove-desktop");
+      try {
+        const res = await api(`/api/desktop/workspace-item?path=${encodeURIComponent(p)}`, { method: "DELETE" });
+        if (state.activePath && (state.activePath === p || state.activePath.startsWith(`${p}/`))) {
+          state.activePath = null;
+          renderEditor(null);
+        }
+        if ((res.total_folders || 0) === 0 && (res.total_files || 0) === 0) {
+          state.desktopLoaded = false;
+          state.currentDir = "";
+          state.parentDir = null;
+          state.breadcrumbs = [];
+          state.folders = [];
+          state.tracks = [];
+          state.selectedPaths.clear();
+          updateScopeUI();
+          renderLeftPane();
+        } else {
+          await loadServerDirectory(state.currentDir, { pushUrl: false });
+        }
+      } catch (err) {
+        toast(err.message, "err");
+      }
+      return;
+    }
     const delBtn = e.target.closest("[data-del-temp]");
     if (delBtn) {
       e.stopPropagation();
       const p = delBtn.getAttribute("data-del-temp");
       try {
-        await api(`/api/temp/item?path=${encodeURIComponent(p)}`, { method: "DELETE" });
+        const delUrl = p.startsWith("__local__/")
+          ? `/api/desktop/opened-file?path=${encodeURIComponent(p)}`
+          : `/api/temp/item?path=${encodeURIComponent(p)}`;
+        await api(delUrl, { method: "DELETE" });
         if (state.activePath === p) {
           state.activePath = null;
           renderEditor(null);
@@ -954,9 +1196,19 @@
     $("#track-format-badge").textContent = track.format || "";
     $("#track-filename").textContent = track.filename || track.name || "";
     const isTemp = track.path.startsWith("__temp__/");
-    $("#track-relpath").textContent = isTemp ? t("tempRelpathHint") : `/music/${track.path}`;
+    const isLocalDirect = track.path.startsWith("__local__/");
+    if (isLocalDirect) {
+      $("#track-relpath").textContent = track.display_path || track.path.slice("__local__/".length).replace(/\//g, "\\");
+    } else if (isTemp) {
+      $("#track-relpath").textContent = t("tempRelpathHint");
+    } else if (state.desktopMode && state.desktopRootDir) {
+      $("#track-relpath").textContent = `${state.desktopRootDir}\\${track.path.replace(/\//g, "\\")}`;
+    } else {
+      $("#track-relpath").textContent = `/music/${track.path}`;
+    }
     $("#btn-save-track").classList.toggle("hidden", isTemp);
-    $("#btn-export-track").classList.toggle("btn-primary", isTemp);
+    $("#btn-export-track").classList.toggle("hidden", state.desktopMode);
+    $("#btn-export-track").classList.toggle("btn-primary", isTemp && !state.desktopMode);
     $("#btn-export-track").classList.toggle("btn-secondary", !isTemp);
 
     const techParts = [
@@ -1641,6 +1893,10 @@
     e.preventDefault();
     windowDragDepth = 0;
     dropOverlay.classList.add("hidden");
+    // In desktop pywebview mode, native DOMEventHandler dispatches 'mts-desktop-files-dropped' with full OS paths
+    if (state.desktopMode && window.pywebview && window.pywebview.api) {
+      return;
+    }
     if (e.dataTransfer.files && e.dataTransfer.files.length) {
       uploadFiles(e.dataTransfer.files);
     }

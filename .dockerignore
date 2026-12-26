@@ -5,6 +5,14 @@ venv/
 .pytest_cache/
 tests/
 image/
+scripts/
+build/
+dist/
+desktop_main.py
+requirements-desktop.txt
+*.spec
+*.exe
+*.zip
 .github/
 .git/
 .gitignore

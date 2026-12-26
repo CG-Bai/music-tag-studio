@@ -4,6 +4,7 @@ import base64
 import mimetypes
 import re
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
@@ -27,11 +28,20 @@ SESSION_MAX_AGE = 60 * 60 * 24 * 14  # 14 days
 
 app = FastAPI(
     title="MusicTag Studio Web",
-    version="1.0.0",
+    version=config.APP_VERSION,
     description="Dockerized music metadata, cover art & lyrics scraper for 1Panel / NAS",
 )
 
-STATIC_DIR = Path(__file__).parent / "static"
+def _resolve_static_dir() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidate = Path(meipass) / "app" / "static"
+        if candidate.is_dir():
+            return candidate
+    return Path(__file__).parent / "static"
+
+
+STATIC_DIR = _resolve_static_dir()
 
 
 def _serializer() -> URLSafeTimedSerializer:
@@ -74,6 +84,7 @@ def require_auth(request: Request) -> None:
 
 @app.on_event("startup")
 def on_startup() -> None:
+    config.load_desktop_preferences()
     config.ensure_directories()
     history.init_db()
 
@@ -88,6 +99,7 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "version": config.APP_VERSION,
+        "desktop_mode": config.DESKTOP_MODE,
         "music_dir": str(config.MUSIC_DIR),
         "auth_enabled": config.AUTH_ENABLED,
         "needs_setup": auth.needs_setup(),
@@ -218,6 +230,8 @@ def auth_status(request: Request) -> dict[str, Any]:
     authed = _verify_session(request)
     profile = auth.get_profile() if authed else {}
     return {
+        "desktop_mode": config.DESKTOP_MODE,
+        "music_dir": str(config.MUSIC_DIR),
         "auth_enabled": config.AUTH_ENABLED,
         "needs_setup": auth.needs_setup(),
         "authenticated": authed,
@@ -352,11 +366,93 @@ def _count_direct_items(folder: Path) -> int:
     return count
 
 
+def _build_desktop_breadcrumbs(target: Path) -> tuple[str | None, list[dict[str, str]]]:
+    root = config.find_desktop_root_for(target)
+    if root is None:
+        return "", [{"label": target.name or str(target), "path": config.to_rel_path(target)}]
+    target_res = target.resolve()
+    rel = target_res.relative_to(root)
+    crumbs = [{"label": root.name or str(root), "path": config.to_rel_path(root)}]
+    if str(rel) == ".":
+        return "", crumbs
+    acc = root
+    for part in rel.parts:
+        acc = acc / part
+        crumbs.append({"label": part, "path": config.to_rel_path(acc)})
+    parent_rel = "" if target_res == root else config.to_rel_path(target_res.parent)
+    return parent_rel, crumbs
+
+
 @app.get("/api/fs/list", dependencies=[Depends(require_auth)])
 def list_directory(
     path: str = Query(default=""),
     with_meta: bool = Query(default=False),
 ) -> dict[str, Any]:
+    if config.DESKTOP_MODE and not (path or "").strip():
+        # Virtual workspace root: show all imported folders + loose opened files
+        imported_dirs = config.get_desktop_folders()
+        name_counts: dict[str, int] = {}
+        for d in imported_dirs:
+            k = (d.name or str(d)).lower()
+            name_counts[k] = name_counts.get(k, 0) + 1
+
+        folders: list[dict[str, Any]] = []
+        for d in imported_dirs:
+            base_name = d.name or str(d)
+            label = (
+                f"{base_name} ({d.parent.name or str(d.parent)})"
+                if name_counts.get(base_name.lower(), 0) > 1
+                else base_name
+            )
+            folders.append(
+                {
+                    "name": label,
+                    "path": config.to_rel_path(d),
+                    "display_path": str(d),
+                    "item_count": _count_direct_items(d),
+                    "removable": True,
+                }
+            )
+
+        files: list[dict[str, Any]] = []
+        for entry in config.get_desktop_opened_files():
+            if with_meta:
+                try:
+                    meta = read_audio_metadata(entry)
+                    meta["name"] = entry.name
+                    meta["display_path"] = str(entry)
+                    meta["removable"] = True
+                    files.append(meta)
+                    continue
+                except Exception:
+                    pass
+            stat = entry.stat()
+            files.append(
+                {
+                    "name": entry.name,
+                    "filename": entry.name,
+                    "path": config.to_rel_path(entry),
+                    "display_path": str(entry),
+                    "size": stat.st_size,
+                    "format": entry.suffix.lstrip(".").upper(),
+                    "mtime": int(stat.st_mtime),
+                    "has_cover": False,
+                    "lyrics": "",
+                    "title": "",
+                    "artist": "",
+                    "album": "",
+                    "removable": True,
+                }
+            )
+
+        return {
+            "path": "",
+            "parent": None,
+            "breadcrumbs": [],
+            "folders": folders,
+            "files": files,
+        }
+
     try:
         target = config.resolve_safe_path(path, must_exist=True)
     except PermissionError as exc:
@@ -367,8 +463,8 @@ def list_directory(
     if not target.is_dir():
         raise HTTPException(status_code=400, detail="目标路径不是文件夹")
 
-    folders: list[dict[str, Any]] = []
-    files: list[dict[str, Any]] = []
+    folders = []
+    files = []
 
     try:
         entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
@@ -383,6 +479,7 @@ def list_directory(
                 {
                     "name": entry.name,
                     "path": config.to_rel_path(entry),
+                    "display_path": str(entry) if config.DESKTOP_MODE else "",
                     "item_count": _count_direct_items(entry),
                 }
             )
@@ -391,6 +488,8 @@ def list_directory(
                 try:
                     meta = read_audio_metadata(entry)
                     meta["name"] = entry.name
+                    if config.DESKTOP_MODE:
+                        meta["display_path"] = str(entry)
                     files.append(meta)
                     continue
                 except Exception:
@@ -401,6 +500,7 @@ def list_directory(
                     "name": entry.name,
                     "filename": entry.name,
                     "path": config.to_rel_path(entry),
+                    "display_path": str(entry) if config.DESKTOP_MODE else "",
                     "size": stat.st_size,
                     "format": entry.suffix.lstrip(".").upper(),
                     "mtime": int(stat.st_mtime),
@@ -413,6 +513,16 @@ def list_directory(
             )
 
     rel_cur = config.to_rel_path(target)
+    if config.DESKTOP_MODE:
+        parent_rel, breadcrumbs = _build_desktop_breadcrumbs(target)
+        return {
+            "path": rel_cur,
+            "parent": parent_rel,
+            "breadcrumbs": breadcrumbs,
+            "folders": folders,
+            "files": files,
+        }
+
     parent_rel = ""
     if rel_cur:
         parent_path = target.parent
@@ -434,6 +544,33 @@ def scan_folder(
     path: str = Query(default=""),
     recursive: bool = Query(default=True),
 ) -> dict[str, Any]:
+    if config.DESKTOP_MODE and not (path or "").strip():
+        seen: set[str] = set()
+        audio_paths: list[Path] = []
+        for folder in config.get_desktop_folders():
+            iterator = folder.rglob("*") if recursive else folder.iterdir()
+            for p in sorted(iterator, key=lambda x: x.as_posix().lower()):
+                if config.is_audio_file(p) and not p.name.startswith("."):
+                    k = str(p.resolve()).lower()
+                    if k not in seen:
+                        seen.add(k)
+                        audio_paths.append(p)
+        for p in config.get_desktop_opened_files():
+            k = str(p.resolve()).lower()
+            if k not in seen:
+                seen.add(k)
+                audio_paths.append(p)
+        tracks: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+        for p in audio_paths:
+            try:
+                meta = read_audio_metadata(p)
+                meta["display_path"] = str(p.resolve())
+                tracks.append(meta)
+            except Exception as exc:
+                errors.append({"path": config.to_rel_path(p), "error": str(exc)})
+        return {"tracks": tracks, "errors": errors, "total": len(tracks)}
+
     try:
         target = config.resolve_safe_path(path, must_exist=True)
     except PermissionError as exc:
@@ -450,11 +587,14 @@ def scan_folder(
         key=lambda p: p.as_posix().lower(),
     )
 
-    tracks: list[dict[str, Any]] = []
-    errors: list[dict[str, str]] = []
+    tracks = []
+    errors = []
     for p in audio_paths:
         try:
-            tracks.append(read_audio_metadata(p))
+            meta = read_audio_metadata(p)
+            if config.DESKTOP_MODE:
+                meta["display_path"] = str(p.resolve())
+            tracks.append(meta)
         except Exception as exc:
             errors.append({"path": config.to_rel_path(p), "error": str(exc)})
 
@@ -564,6 +704,134 @@ def clear_temp_tracks() -> dict[str, Any]:
                 entry.unlink(missing_ok=True)
                 removed += 1
     return {"ok": True, "removed": removed}
+
+
+# ---------------------------------------------------------------------------
+# Windows Desktop Native Direct-File Endpoints (DESKTOP_MODE=true only)
+# ---------------------------------------------------------------------------
+
+
+class DesktopSetFolderRequest(BaseModel):
+    path: str
+
+
+class DesktopOpenFilesRequest(BaseModel):
+    paths: list[str] = Field(default_factory=list)
+
+
+@app.post("/api/desktop/set-folder", dependencies=[Depends(require_auth)])
+def desktop_set_folder(payload: DesktopSetFolderRequest) -> dict[str, Any]:
+    if not config.DESKTOP_MODE:
+        raise HTTPException(status_code=403, detail="仅桌面版可用")
+    try:
+        new_dir = config.set_desktop_music_dir(Path(payload.path))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return {"ok": True, "music_dir": str(new_dir)}
+
+
+@app.post("/api/desktop/open-files", dependencies=[Depends(require_auth)])
+def desktop_open_files(payload: DesktopOpenFilesRequest) -> dict[str, Any]:
+    if not config.DESKTOP_MODE:
+        raise HTTPException(status_code=403, detail="仅桌面版可用")
+
+    dir_inputs: list[str] = []
+    file_inputs: list[str] = []
+    for raw in payload.paths:
+        if not raw:
+            continue
+        p = Path(raw)
+        if p.is_dir():
+            dir_inputs.append(str(p))
+        elif config.is_audio_file(p):
+            file_inputs.append(str(p))
+
+    added_folders = config.register_desktop_folders(dir_inputs)
+    if added_folders:
+        # Remember the last picked folder as default directory for next OS dialog
+        try:
+            config.set_desktop_music_dir(added_folders[-1])
+        except Exception:
+            pass
+    added_files = config.register_desktop_files(file_inputs)
+
+    total_folders = len(config.get_desktop_folders())
+    total_files = len(config.get_desktop_opened_files())
+
+    # If the user imported a single folder and has only 1 folder + 0 loose files total,
+    # open directly into it; if multiple folders (or mixed folders + files), show the
+    # Workspace Root so each folder is displayed cleanly as its own folder entry!
+    open_dir = ""
+    if len(added_folders) == 1 and not added_files and total_folders == 1 and total_files == 0:
+        open_dir = config.to_rel_path(added_folders[0])
+
+    first_track_path = config.to_rel_path(added_files[0]) if added_files else None
+
+    return {
+        "added_folders": len(added_folders),
+        "added_files": len(added_files),
+        "total_folders": total_folders,
+        "total_files": total_files,
+        "open_dir": open_dir,
+        "first_track_path": first_track_path,
+    }
+
+
+@app.delete("/api/desktop/workspace-item", dependencies=[Depends(require_auth)])
+def desktop_remove_workspace_item(path: str = Query(...)) -> dict[str, Any]:
+    if not config.DESKTOP_MODE:
+        raise HTTPException(status_code=403, detail="仅桌面版可用")
+    config.remove_desktop_folder(path)
+    config.remove_desktop_opened_file(path)
+    return {
+        "ok": True,
+        "total_folders": len(config.get_desktop_folders()),
+        "total_files": len(config.get_desktop_opened_files()),
+    }
+
+
+@app.delete("/api/desktop/workspace", dependencies=[Depends(require_auth)])
+def desktop_clear_workspace() -> dict[str, Any]:
+    if not config.DESKTOP_MODE:
+        raise HTTPException(status_code=403, detail="仅桌面版可用")
+    config.clear_desktop_workspace()
+    return {"ok": True}
+
+
+@app.get("/api/desktop/opened-files", dependencies=[Depends(require_auth)])
+def desktop_list_opened_files() -> dict[str, Any]:
+    if not config.DESKTOP_MODE:
+        return {"tracks": [], "total": 0}
+    tracks: list[dict[str, Any]] = []
+    for p in config.get_desktop_opened_files():
+        try:
+            meta = read_audio_metadata(p)
+            meta["path"] = f"{config.LOCAL_PREFIX}{p.resolve().as_posix()}"
+            meta["name"] = p.name
+            meta["display_path"] = str(p.resolve())
+            meta["is_local_direct"] = True
+            tracks.append(meta)
+        except Exception:
+            pass
+    return {"tracks": tracks, "total": len(tracks)}
+
+
+@app.delete("/api/desktop/opened-file", dependencies=[Depends(require_auth)])
+def desktop_remove_opened_file(path: str = Query(...)) -> dict[str, Any]:
+    if not config.DESKTOP_MODE:
+        raise HTTPException(status_code=403, detail="仅桌面版可用")
+    config.remove_desktop_opened_file(path)
+    return {"ok": True}
+
+
+@app.delete("/api/desktop/opened-files", dependencies=[Depends(require_auth)])
+def desktop_clear_opened_files() -> dict[str, Any]:
+    if not config.DESKTOP_MODE:
+        raise HTTPException(status_code=403, detail="仅桌面版可用")
+    config.clear_desktop_opened_files()
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -1218,13 +1486,21 @@ def serve_favicon() -> Response:
     raise HTTPException(status_code=404)
 
 
+def _serve_html_page(file_path: Path) -> Response:
+    if config.DESKTOP_MODE:
+        html = file_path.read_text(encoding="utf-8")
+        html = html.replace('data-theme="dark"', 'data-theme="light" data-desktop="true"', 1)
+        return HTMLResponse(content=html)
+    return FileResponse(file_path)
+
+
 @app.get("/admin", include_in_schema=False)
 @app.get("/admin/", include_in_schema=False)
 def serve_admin() -> Response:
     admin_file = STATIC_DIR / "admin.html"
     if not admin_file.is_file():
         return JSONResponse({"detail": "Admin assets missing"}, status_code=500)
-    return FileResponse(admin_file)
+    return _serve_html_page(admin_file)
 
 
 @app.get("/", include_in_schema=False)
@@ -1232,7 +1508,7 @@ def serve_index() -> Response:
     index_file = STATIC_DIR / "index.html"
     if not index_file.is_file():
         return JSONResponse({"detail": "Frontend assets missing"}, status_code=500)
-    return FileResponse(index_file)
+    return _serve_html_page(index_file)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
@@ -1244,4 +1520,4 @@ def serve_directory_spa(full_path: str) -> Response:
     index_file = STATIC_DIR / "index.html"
     if not index_file.is_file():
         return JSONResponse({"detail": "Frontend assets missing"}, status_code=500)
-    return FileResponse(index_file)
+    return _serve_html_page(index_file)

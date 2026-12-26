@@ -110,6 +110,18 @@ docker save -o music-tag-studio.tar ghcr.io/cg-bai/music-tag-studio:latest
 
 ---
 
+### 方式四：Windows 独立桌面版（免 Docker，双击即用）
+
+- 直接前往本仓库右侧 **[Releases](https://github.com/CG-Bai/music-tag-studio/releases)** 下载最新打包好的 `MusicTagStudio-Windows-x64.exe`，双击即开独立桌面窗口（无需安装 Python 或 Docker，默认浅色外观，支持深/浅色标题栏同步）。
+- 支持选择单个/多个本地文件夹或单首音频，或直接将文件夹/歌曲拖入窗口按目录层级浏览，修改后直接原位保存写入本机原文件。
+- 如需本机自行打包：
+  ```powershell
+  pip install -r requirements-desktop.txt
+  .\scripts\build_windows.ps1
+  ```
+
+---
+
 ## 环境变量说明
 
 | 变量名 | 默认值 | 说明 |

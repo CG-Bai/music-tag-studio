@@ -1,7 +1,12 @@
 # Docker image exports & build artifacts
 *.tar
 *.tar.gz
+*.exe
+*.zip
 .Dockerfile.patch
+build/
+dist/
+*.spec
 
 # Runtime data & local music folders (never commit personal data or passwords)
 .env

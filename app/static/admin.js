@@ -5,8 +5,10 @@
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
+  const DEFAULT_THEME = document.documentElement.getAttribute("data-desktop") === "true" ? "light" : "dark";
+
   const state = {
-    theme: localStorage.getItem("mts_theme") || "dark",
+    theme: localStorage.getItem("mts_theme") || DEFAULT_THEME,
     spotifyConfigured: false,
   };
 
@@ -42,11 +44,26 @@
 
   let topbarMenu = null;
 
+  function syncNativeTitlebar() {
+    try {
+      if (
+        window.pywebview &&
+        window.pywebview.api &&
+        typeof window.pywebview.api.set_titlebar_theme === "function"
+      ) {
+        window.pywebview.api.set_titlebar_theme(state.theme);
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener("pywebviewready", syncNativeTitlebar);
+
   function applyTheme(theme) {
     state.theme = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", state.theme);
     localStorage.setItem("mts_theme", state.theme);
     if (topbarMenu) topbarMenu.syncLabels();
+    syncNativeTitlebar();
   }
 
   function refreshLanguageUI() {

@@ -47,7 +47,9 @@
         <span id="user-greeting" class="pill-badge">Docker / 1Panel</span>
       </div>
       <div class="topbar-actions">
-        <label class="btn btn-secondary">
+        <button id="btn-desktop-pick-folder" type="button" class="btn btn-secondary hidden" data-i18n="desktopPickFolder">选择文件夹</button>
+        <button id="btn-desktop-pick-files" type="button" class="btn btn-secondary hidden" data-i18n="desktopPickFiles">打开本地文件</button>
+        <label id="lbl-web-upload" class="btn btn-secondary">
           <span data-i18n="uploadLocal">上传本地音频</span>
           <input type="file" id="quick-upload-input" multiple accept=".mp3,.flac,.m4a,.mp4,.ogg,.opus,.wav" hidden />
         </label>
@@ -61,10 +63,11 @@
       <section id="pane-left" class="pane pane-left">
         <div class="pane-header left-header">
           <div class="left-scope-row">
-            <div class="scope-switch" role="group">
+            <div id="left-scope-switch" class="scope-switch" role="group">
               <button id="btn-scope-server" class="scope-btn active" data-scope="server" data-i18n="scopeServer">服务器目录</button>
               <button id="btn-scope-temp" class="scope-btn" data-scope="temp"><span data-i18n="scopeTemp">本机暂存</span> <span id="temp-count-badge" class="tab-cnt">0</span></button>
             </div>
+            <span id="desktop-pane-title" class="desktop-pane-title hidden" data-i18n="desktopListTitle">音乐列表</span>
             <div class="view-switch" role="group">
               <button id="btn-view-list" class="view-btn active" data-view="list" data-i18n="viewList">列表</button>
               <button id="btn-view-grid" class="view-btn" data-view="grid" data-i18n="viewGrid">图标</button>
@@ -77,6 +80,7 @@
               <button id="btn-dir-up" class="btn btn-xs btn-secondary" disabled data-i18n="parentDir">返回上级</button>
               <button id="btn-dir-root" class="btn btn-xs btn-secondary" data-i18n="rootDir">根目录</button>
               <button id="btn-dir-refresh" class="btn btn-xs btn-ghost" data-i18n="refresh">刷新</button>
+              <button id="btn-desktop-clear" class="btn btn-xs btn-ghost danger-text hidden" data-i18n="desktopClearList">清空列表</button>
             </div>
             <div id="dir-breadcrumb" class="dir-breadcrumb" style="margin-top:6px;">根目录</div>
           </div>
@@ -173,6 +177,7 @@
                   </label>
                   <button id="btn-quick-search" class="btn header-grid-btn btn-accent" data-i18n="onlineSearch">联网搜索</button>
                   <a id="btn-download-track" class="btn header-grid-btn btn-secondary" download data-i18n="downloadOrig">下载原文件</a>
+                  <button id="btn-reveal-explorer" type="button" class="btn header-grid-btn btn-secondary hidden" data-i18n="revealInExplorer">打开所在位置</button>
                 </div>
               </div>
 
